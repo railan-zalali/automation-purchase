@@ -1,0 +1,58 @@
+# Konfigurasi sistem pengingat pembayaran PO
+timezone = "Asia/Jakarta"
+db_path = "data/po_reminder.db"
+report_dir = "reports"
+log_dir = "logs"
+
+[inbox]
+# Folder yang dipindai setiap hari (boleh lebih dari satu, dipindai rekursif).
+# File yang sama tidak diproses dua kali walau induk & subfolder sama-sama didaftarkan.
+dirs = ["inbox", "D:/PO/2026/Meroke", "D:/PO/2026"]
+# Hanya file yang diubah dalam N hari terakhir yang diproses (0 = semua).
+# File lama tetap aman: PO yang sudah pernah masuk ledger tetap dipantau.
+max_age_days = 60
+# Lewati file yang namanya mengandung salah satu kata ini (case-insensitive).
+ignore = ["pelunasan", "template", "pricelist", "hitung tawon"]
+
+# Aturan vendor: jumlah hari setelah tanggal pengambilan.
+# `keywords` dipakai untuk mengenali vendor dari nama file / isi dokumen.
+[vendors.kertopaten]
+payment_days = 45
+keywords = ["kertopaten"]
+
+[vendors.meroke]
+payment_days = 30
+keywords = ["meroke"]
+
+[schedule]
+# Hari libur nasional / cuti bersama (YYYY-MM-DD). Dianggap bukan hari kerja.
+# Isi dari SKB 3 Menteri tahun berjalan; default hanya yang tetap tiap tahun.
+holidays = ["2026-12-25", "2027-01-01"]
+# Maksimal pembayaran per hari. Naikkan (mis. 2) bila aturan 1/hari membuat
+# pembayaran melewati termin kontraktual.
+max_per_day = 1
+
+[reminders]
+# Pengingat dikirim N hari kalender sebelum tanggal bayar
+# (jika jatuh di akhir pekan/libur, dimajukan ke hari kerja sebelumnya).
+lead_days = [7, 3, 1, 0]
+
+[notifiers.console]
+enabled = true
+
+# Rahasia (password, token) dibaca dari environment variable, bukan dari file ini.
+# Isi user_env/password_env dengan NAMA variabel (lihat .env.example), BUKAN password.
+[notifiers.email]
+enabled = true
+smtp_host = "smtp.gmail.com"
+smtp_port = 465
+user_env = "PO_SMTP_USER"
+password_env = "PO_SMTP_PASSWORD"
+from = "railanzalali56@gmail.com"
+to = ["railanzalali56@gmail.com"]
+
+[notifiers.webhook]            # Telegram / Slack / WhatsApp gateway
+enabled = false
+url_env = "PO_WEBHOOK_URL"     # mis. https://api.telegram.org/bot<TOKEN>/sendMessage
+text_field = "text"
+extra = { chat_id = "ISI_CHAT_ID" }

@@ -1,0 +1,17 @@
+# Rahasia & data runtime
+.env
+data/
+logs/
+reports/
+converted/
+arsip/
+
+# Inbox PO: abaikan isinya, tapi pertahankan foldernya
+inbox/*
+!inbox/.gitkeep
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
