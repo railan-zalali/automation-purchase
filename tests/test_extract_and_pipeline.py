@@ -7,11 +7,21 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from po_reminder.extract import extract_po
+from po_reminder.extract import extract_po, find_soffice
 from po_reminder.ledger import Ledger
 from po_reminder.models import ExtractionError
 from po_reminder.service import ingest, load_config
 from po_reminder.textutil import find_dates, parse_idr, weekday_warning
+
+HAS_SOFFICE = bool(find_soffice())
+try:
+    import pdfplumber  # noqa: F401
+    HAS_PDF = True
+except ImportError:
+    HAS_PDF = bool(shutil.which("pdftotext"))
+
+requires_soffice = pytest.mark.skipif(not HAS_SOFFICE, reason="LibreOffice (soffice) tidak terpasang")
+requires_pdf = pytest.mark.skipif(not HAS_PDF, reason="pdftotext/pdfplumber tidak terpasang")
 
 FIX = Path(__file__).parent / "fixtures"
 CFG = load_config(Path(__file__).parent.parent / "config.toml")
@@ -50,9 +60,9 @@ def test_weekday_mismatch_warning():
 # ----------------------------------------------------------------- ekstraksi data nyata, semua format
 @pytest.mark.parametrize("fname,vendor,po_id,total,pickup", [
     ("PO_MEROKE_TGL_5_November_2026.xlsx", "meroke", "MEROKE-20261105", 347_040_000, date(2026, 11, 6)),
-    ("PO_MEROKE_TGL_5_November_2026.pdf", "meroke", "MEROKE-20261105", 347_040_000, date(2026, 11, 6)),
-    ("sm-46_PO_KERTOPATEN.doc", "kertopaten", "46/TM/X/2026", 205_675_000, date(2026, 11, 2)),
-    ("sm-46_PO_KERTOPATEN.pdf", "kertopaten", "46/TM/X/2026", 205_675_000, date(2026, 11, 2)),
+    pytest.param("PO_MEROKE_TGL_5_November_2026.pdf", "meroke", "MEROKE-20261105", 347_040_000, date(2026, 11, 6), marks=requires_pdf),
+    pytest.param("sm-46_PO_KERTOPATEN.doc", "kertopaten", "46/TM/X/2026", 205_675_000, date(2026, 11, 2), marks=requires_soffice),
+    pytest.param("sm-46_PO_KERTOPATEN.pdf", "kertopaten", "46/TM/X/2026", 205_675_000, date(2026, 11, 2), marks=requires_pdf),
 ])
 def test_extract_real_files(fname, vendor, po_id, total, pickup):
     po = extract_po(FIX / fname, V)
@@ -60,6 +70,7 @@ def test_extract_real_files(fname, vendor, po_id, total, pickup):
     assert not [w for w in po.warnings if "tidak cocok" in w]      # nama hari konsisten dgn tanggal
 
 
+@requires_soffice
 def test_docx_conversion_path(tmp_path):
     from po_reminder.extract import soffice_convert
     docx = soffice_convert(FIX / "sm-46_PO_KERTOPATEN.doc", "docx", tmp_path)
@@ -75,18 +86,21 @@ def _mut_xlsx(tmp_path, name, mutate):
     return p
 
 
+@requires_soffice
 def test_xlsx_without_cached_values_is_recalculated(tmp_path):
     p = _mut_xlsx(tmp_path, "PO_MEROKE_x.xlsx", lambda ws: None)
     po = extract_po(p, V)
     assert po.total == Decimal(347_040_000) and po.pickup_date == date(2026, 11, 6)
 
 
+@requires_soffice
 def test_xlsx_real_date_cell(tmp_path):
     def m(ws):
         ws["D16"] = date(2026, 11, 20)
     assert extract_po(_mut_xlsx(tmp_path, "PO_MEROKE_d.xlsx", m), V).pickup_date == date(2026, 11, 20)
 
 
+@requires_soffice
 def test_xlsx_total_mismatch_rejected(tmp_path):
     def m(ws):
         ws["Q13"] = 999        # total hardcode tidak cocok jumlah item
@@ -94,6 +108,7 @@ def test_xlsx_total_mismatch_rejected(tmp_path):
         extract_po(_mut_xlsx(tmp_path, "PO_MEROKE_m.xlsx", m), V)
 
 
+@requires_soffice
 def test_xlsx_missing_pickup_rejected(tmp_path):
     def m(ws):
         ws["A16"] = ws["D16"] = None
@@ -101,6 +116,7 @@ def test_xlsx_missing_pickup_rejected(tmp_path):
         extract_po(_mut_xlsx(tmp_path, "PO_MEROKE_n.xlsx", m), V)
 
 
+@requires_soffice
 def test_wrong_weekday_name_warns(tmp_path):
     def m(ws):
         ws["D16"] = "Rabu, 6 November 2026"
@@ -121,6 +137,7 @@ def _cfg(tmp_path):
     return c
 
 
+@requires_soffice
 def test_pipeline_end_to_end_and_idempotent(tmp_path):
     led = Ledger(tmp_path / "t.db")
     inp = tmp_path / "in"; inp.mkdir()
@@ -134,6 +151,7 @@ def test_pipeline_end_to_end_and_idempotent(tmp_path):
     assert not r2.scheduled and len(r2.unchanged) == 2 and len(led.all()) == 2
 
 
+@requires_soffice
 def test_new_po_avoids_ledger_dates(tmp_path):
     led = Ledger(tmp_path / "t.db")
     ingest([FIX / "PO_MEROKE_TGL_5_November_2026.xlsx"], led, CFG)           # bayar 7 Des
@@ -146,6 +164,7 @@ def test_new_po_avoids_ledger_dates(tmp_path):
     assert "Bentrok" in " ".join(r.scheduled[0].adjustments)
 
 
+@requires_soffice
 def test_changed_po_rescheduled_and_paid_protected(tmp_path):
     led = Ledger(tmp_path / "t.db")
     ingest([FIX / "PO_MEROKE_TGL_5_November_2026.xlsx"], led, CFG)
@@ -161,6 +180,7 @@ def test_changed_po_rescheduled_and_paid_protected(tmp_path):
     assert r.failed and "LUNAS" in r.failed[0][1]
 
 
+@requires_soffice
 def test_bad_file_does_not_stop_batch(tmp_path):
     led = Ledger(tmp_path / "t.db")
     inp = tmp_path / "in"; inp.mkdir()
@@ -171,6 +191,7 @@ def test_bad_file_does_not_stop_batch(tmp_path):
     assert [p.name for p in r.processed_files] == ["sm-46_PO_KERTOPATEN.doc"]
 
 
+@requires_soffice
 def test_ingest_warns_when_already_past_due(tmp_path):
     led = Ledger(tmp_path / "t.db")
     def m(ws):

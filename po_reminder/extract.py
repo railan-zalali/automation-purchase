@@ -70,22 +70,27 @@ def _cell_text(v) -> str:
 def _xlsx_rows(path: Path, data_only=True) -> tuple[list[str], bool]:
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=data_only)
-    rows, missing_cache = [], False
     wf = openpyxl.load_workbook(path, data_only=False) if data_only else None
-    for ws in wb.worksheets:
-        for r in ws.iter_rows():
-            cells = []
-            for c in r:
-                if c.value is None and wf is not None:
-                    f = wf[ws.title][c.coordinate].value
-                    if isinstance(f, str) and f.startswith("="):
-                        missing_cache = True  # formula belum pernah dihitung (file dibuat oleh skrip)
-                t = _cell_text(c.value)
-                if t:
-                    cells.append(t)
-            if cells:
-                rows.append(" ".join(cells))
-    return rows, missing_cache
+    try:
+        rows, missing_cache = [], False
+        for ws in wb.worksheets:
+            for r in ws.iter_rows():
+                cells = []
+                for c in r:
+                    if c.value is None and wf is not None:
+                        f = wf[ws.title][c.coordinate].value
+                        if isinstance(f, str) and f.startswith("="):
+                            missing_cache = True  # formula belum pernah dihitung (file dibuat oleh skrip)
+                    t = _cell_text(c.value)
+                    if t:
+                        cells.append(t)
+                if cells:
+                    rows.append(" ".join(cells))
+        return rows, missing_cache
+    finally:
+        wb.close()
+        if wf is not None:
+            wf.close()
 
 
 def read_xlsx(path: Path) -> str:
@@ -130,10 +135,19 @@ def read_pdf(path: Path) -> str:
     """PDF dengan text layer -> pdftotext; jika kosong (hasil scan) -> OCR (tesseract)."""
     text = ""
     if shutil.which("pdftotext"):
-        text = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True,
-                              text=True).stdout
+        r = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=60)
+        if r.returncode == 0:
+            text = r.stdout
+        else:
+            log.warning("%s: pdftotext gagal (exit %d): %s", path.name, r.returncode, r.stderr.strip())
     else:
-        import pdfplumber
+        try:
+            import pdfplumber
+        except ImportError:
+            raise ExtractionError(
+                f"{path.name}: pdftotext dan pdfplumber tidak tersedia untuk membaca PDF."
+            ) from None
         with pdfplumber.open(path) as pdf:
             text = "\n".join((p.extract_text(layout=True) or "") for p in pdf.pages)
     if len(re.sub(r"\s", "", text)) >= 30:
@@ -142,11 +156,16 @@ def read_pdf(path: Path) -> str:
     if not (shutil.which("pdftoppm") and shutil.which("tesseract")):
         raise ExtractionError(f"{path.name}: PDF hasil scan tetapi pdftoppm/tesseract tidak tersedia.")
     with tempfile.TemporaryDirectory() as td:
-        subprocess.run(["pdftoppm", "-r", "300", "-png", str(path), f"{td}/p"], check=True)
+        prefix = str(Path(td) / "p")
+        subprocess.run(["pdftoppm", "-r", "300", "-png", str(path), prefix], check=True, timeout=120)
         out = []
         for img in sorted(Path(td).glob("p*.png")):
-            out.append(subprocess.run(["tesseract", str(img), "-", "--psm", "6"],
-                                      capture_output=True, text=True).stdout)
+            tr = subprocess.run(["tesseract", str(img), "-", "--psm", "6"],
+                                capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=120)
+            if tr.returncode != 0:
+                raise ExtractionError(f"{path.name}: OCR gagal ({tr.stderr.strip()}).")
+            out.append(tr.stdout)
         return "\n".join(out)
 
 
@@ -186,24 +205,41 @@ def extract_po(path: Path, vendors: dict) -> PurchaseOrder:
     warnings: list[str] = []
     lines = [l for l in text.splitlines() if l.strip()]
 
-    # --- total nilai PO: utamakan baris berlabel "Total"; jika tidak ada, "JUMLAH".
-    # Baris "= Rp x" lain dianggap item. Pada PDF, label "JUMLAH" kadang terpisah dari
-    # nilainya, jadi total juga bisa dikenali dari kesamaan dengan jumlah seluruh item.
-    totals, jumlahs, items = [], [], []
+    # --- total nilai PO: utamakan baris berlabel "Grand Total" / "Total"; jika tidak ada, "JUMLAH".
+    # Baris "= Rp x" lain dianggap item.
+    grand_totals: list[Decimal] = []
+    totals: list[Decimal] = []
+    jumlahs: list[Decimal] = []
+    items: list[Decimal] = []
     for l in lines:
         m = list(_AMOUNT.finditer(l))
         if not m or "=" not in l:
             continue
         amt = parse_idr(m[-1].group(1))
-        if re.search(r"\btotal\b", l, re.I):
+        if re.search(r"\bgrand\s+total\b", l, re.I):
+            grand_totals.append(amt)
+        elif re.search(r"\bsub\s*total\b", l, re.I):
+            # Subtotal jangan dijumlahkan ke total jika ada Grand Total/Total
+            continue
+        elif re.search(r"\btotal\b", l, re.I):
             totals.append(amt)
         elif re.search(r"\bjumlah\b", l, re.I):
             jumlahs.append(amt)
         else:
             items.append(amt)
-    total = None
-    if totals:
-        total = sum(totals, Decimal(0))
+
+    total: Decimal | None = None
+    if grand_totals:
+        total = grand_totals[-1]
+        items += jumlahs
+    elif totals:
+        # Jika ada >1 baris Total (mis. multi-bagian vs ringkasan), cek apakah baris terakhir
+        # sama dengan jumlah item; jika tidak, fallback ke jumlah seluruh totals.
+        item_sum = sum(items + jumlahs, Decimal(0))
+        if len(totals) > 1 and totals[-1] == item_sum:
+            total = totals[-1]
+        else:
+            total = sum(totals, Decimal(0))
         items += jumlahs                    # "JUMLAH" di sini adalah kolom kuantitas, bukan total
     elif jumlahs:
         total = sum(jumlahs, Decimal(0))

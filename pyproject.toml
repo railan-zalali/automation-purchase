@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "po-reminder"
+version = "2.0.0"
+description = "Sistem Otomatisasi & Pengingat Pembayaran PO dengan Web Workbench"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+pdf = ["pdfplumber>=0.11"]
+
+[project.scripts]
+po-reminder = "po_reminder.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: membutuhkan alat eksternal seperti LibreOffice (soffice) atau pdftotext",
+]

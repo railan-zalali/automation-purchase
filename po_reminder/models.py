@@ -31,3 +31,40 @@ class Payment:
     source_file: str = ""
     status: str = "scheduled"
     paid_at: str | None = None
+    payment_ref: str | None = None
+    payment_method: str | None = None
+    notes: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ReviewItem:
+    id: int
+    file_name: str
+    source_path: str
+    raw_text: str
+    error_message: str
+    extracted: dict
+    status: str = "pending"   # "pending" | "resolved" | "dismissed"
+    created_at: str = ""
+    resolved_at: str | None = None
+
+
+@dataclass
+class Attachment:
+    id: int
+    po_id: str
+    kind: str                 # "po_source" | "payment_proof"
+    file_name: str
+    file_path: str
+    uploaded_at: str = ""
+
+
+@dataclass
+class AuditEntry:
+    id: int
+    entity_id: str
+    action: str
+    actor: str
+    payload: dict
+    created_at: str

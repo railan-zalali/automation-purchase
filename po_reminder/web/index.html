@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PO Reminder Workbench — Manajemen Jadwal Pembayaran</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600;6..72,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">PO</div>
+        <div>
+          <div class="brand-title">PO Reminder</div>
+          <div class="brand-sub">Finance Workbench v2.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="navigation" aria-label="Menu Utama">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-icon">◈</span>
+          <span>Ringkasan</span>
+        </button>
+        <button class="nav-item" data-view="calendar">
+          <span class="nav-icon">◫</span>
+          <span>Kalender Bayar</span>
+        </button>
+        <button class="nav-item" data-view="orders">
+          <span class="nav-icon">▤</span>
+          <span>Daftar PO</span>
+          <span class="nav-badge badge-danger hidden" id="nav-overdue-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="inbox">
+          <span class="nav-icon">⇪</span>
+          <span>Inbox &amp; Review</span>
+          <span class="nav-badge badge-warn hidden" id="nav-review-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="reports">
+          <span class="nav-icon">⎙</span>
+          <span>Laporan &amp; Notif</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙</span>
+          <span>Pengaturan &amp; Audit</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="health-pill" id="sidebar-health">Memuat status sistem...</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="btn-menu" aria-label="Toggle Menu">☰</button>
+          <div>
+            <h1 class="page-title" id="page-title">Ringkasan Keuangan</h1>
+            <div class="page-date" id="today-label">Memuat tanggal...</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-secondary" id="btn-quick-scan">⟳ Scan Inbox</button>
+          <button class="btn btn-primary" id="btn-open-manual">+ Input PO</button>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <!-- VIEW 1: DASHBOARD -->
+        <section class="view active" id="view-dashboard">
+          <div class="kpi-grid" id="kpi-grid"></div>
+
+          <div class="dashboard-split">
+            <div class="card chart-card">
+              <div class="card-head">
+                <div>
+                  <h2>Proyeksi Cashflow 30 Hari</h2>
+                  <p class="muted">Distribusi kewajiban pembayaran terjadwal harian</p>
+                </div>
+                <span class="chip" id="chip-max-per-day">Maks 1 PO/hari</span>
+              </div>
+              <div class="chart-wrap" id="cashflow-chart"></div>
+            </div>
+
+            <div class="card vendor-card">
+              <div class="card-head">
+                <div>
+                  <h2>Ringkasan per Vendor</h2>
+                  <p class="muted">Perbandingan kewajiban aktif vs lunas</p>
+                </div>
+              </div>
+              <div id="vendor-summary-list" class="vendor-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Prioritas Pembayaran Terdekat</h2>
+                <p class="muted">PO yang memerlukan tindakan paling cepat</p>
+              </div>
+              <button class="btn btn-ghost" data-jump="orders">Lihat Semua PO →</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Vendor</th>
+                    <th>No. PO</th>
+                    <th>Tgl Bayar</th>
+                    <th class="num">Total</th>
+                    <th>Status</th>
+                    <th class="right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="urgent-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: CALENDAR -->
+        <section class="view" id="view-calendar">
+          <div class="card">
+            <div class="card-head calendar-head">
+              <div>
+                <h2 id="cal-month-title">Desember 2026</h2>
+                <p class="muted">Klik item PO untuk melihat detail atau mengubah jadwal bayar</p>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="cal-prev">← Sebelumnya</button>
+                <button class="btn btn-secondary" id="cal-today">Hari Ini</button>
+                <button class="btn btn-secondary" id="cal-next">Berikutnya →</button>
+              </div>
+            </div>
+            <div class="calendar-weekdays">
+              <div>Sen</div><div>Sel</div><div>Rab</div><div>Kam</div><div>Jum</div>
+              <div class="weekend-hd">Sab</div><div class="weekend-hd">Min</div>
+            </div>
+            <div class="calendar-grid" id="calendar-grid"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: ORDERS LEDGER -->
+        <section class="view" id="view-orders">
+          <div class="card">
+            <div class="toolbar">
+              <div class="filter-pills" id="status-pills">
+                <button class="pill active" data-status="all">Semua</button>
+                <button class="pill" data-status="scheduled">Terjadwal</button>
+                <button class="pill" data-status="overdue">Terlambat</button>
+                <button class="pill" data-status="paid">Lunas</button>
+              </div>
+              <div class="toolbar-right">
+                <select id="filter-vendor" class="input-select">
+                  <option value="all">Semua Vendor</option>
+                </select>
+                <input type="search" id="search-orders" class="input-search" placeholder="Cari No. PO, vendor, file..." />
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Vendor</th>
+                    <th>No. PO</th>
+                    <th>Tgl Ambil</th>
+                    <th>Tgl Bayar</th>
+                    <th class="num">Total (Rp)</th>
+                    <th>Status</th>
+                    <th>Penyesuaian / Catatan</th>
+                    <th class="right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="orders-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: INBOX & HITL REVIEW -->
+        <section class="view" id="view-inbox">
+          <div class="card upload-card">
+            <div class="card-head">
+              <div>
+                <h2>Unggah Dokumen PO Baru</h2>
+                <p class="muted">Format didukung: <code>.xlsx</code>, <code>.docx</code>, <code>.doc</code>, <code>.pdf</code> — langsung divalidasi &amp; dijadwalkan</p>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-scan-all">Scan Semua (Abaikan Batas Umur)</button>
+                <button class="btn btn-primary" id="btn-scan-inbox">Scan Folder Inbox</button>
+              </div>
+            </div>
+            <div class="dropzone" id="dropzone">
+              <input type="file" id="file-input" multiple accept=".xlsx,.xlsm,.docx,.doc,.pdf" hidden />
+              <div class="dropzone-icon">⇪</div>
+              <div class="dropzone-title">Seret &amp; lepas file PO di sini, atau klik untuk memilih file</div>
+              <div class="dropzone-sub">File yang gagal ekstraksi otomatis masuk ke Antrean Review di bawah</div>
+            </div>
+            <div id="ingest-feedback" class="feedback-box hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Antrean Review Manual (Human-in-the-Loop)</h2>
+                <p class="muted">Koreksi dokumen yang gagal diekstrak atau memiliki konflik lalu simpan ke jadwal</p>
+              </div>
+            </div>
+            <div id="review-container"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: REPORTS & NOTIFICATIONS -->
+        <section class="view" id="view-reports">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Ekspor Laporan Keuangan</h2>
+                  <p class="muted">Workbook Excel 3-sheet (Jadwal, Ringkasan Vendor, Cashflow Bulanan) &amp; CSV</p>
+                </div>
+              </div>
+              <div class="action-stack">
+                <a class="btn btn-primary" href="/api/reports/download?format=xlsx" target="_blank">⬇ Unduh Excel Multi-Sheet (.xlsx)</a>
+                <a class="btn btn-secondary" href="/api/reports/download?format=csv" target="_blank">⬇ Unduh CSV (.csv)</a>
+                <button class="btn btn-secondary" id="btn-backup-db">⛁ Backup Database SQLite Sekarang</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Kontrol Pengingat Pembayaran</h2>
+                  <p class="muted">Pratinjau email HTML sebelum mengirim atau jalankan pengiriman sekarang</p>
+                </div>
+              </div>
+              <div class="action-stack">
+                <button class="btn btn-secondary" id="btn-remind-dry">👁 Pratinjau Pengingat Hari Ini (Dry-Run)</button>
+                <button class="btn btn-primary" id="btn-remind-send">✉ Kirim Pengingat Sekarang</button>
+                <button class="btn btn-ghost" id="btn-test-notifier">⚡ Uji Koneksi Kanal Notifikasi</button>
+              </div>
+              <div id="notifier-test-result" class="feedback-box hidden"></div>
+            </div>
+          </div>
+
+          <div class="card hidden" id="email-preview-card">
+            <div class="card-head">
+              <div>
+                <h2 id="preview-subject">Pratinjau Email Pengingat</h2>
+                <p class="muted" id="preview-meta"></p>
+              </div>
+            </div>
+            <iframe id="email-preview-frame" class="preview-frame" title="Pratinjau Email HTML"></iframe>
+          </div>
+        </section>
+
+        <!-- VIEW 6: SETTINGS & AUDIT -->
+        <section class="view" id="view-settings">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Konfigurasi Jadwal &amp; Vendor</h2>
+                  <p class="muted">Perubahan disimpan langsung ke <code>config.toml</code></p>
+                </div>
+              </div>
+              <form id="settings-form" class="form-stack">
+                <div class="form-row">
+                  <label>Maksimal Pembayaran per Hari (<code>max_per_day</code>)
+                    <input type="number" min="1" max="20" id="cfg-max-per-day" class="input" required />
+                  </label>
+                  <label>Lead Days Pengingat (pisahkan koma)
+                    <input type="text" id="cfg-lead-days" class="input mono" placeholder="7, 3, 1, 0" required />
+                  </label>
+                </div>
+                <label>Hari Libur Nasional (YYYY-MM-DD, satu per baris)
+                  <textarea id="cfg-holidays" class="input mono" rows="4"></textarea>
+                </label>
+                <div class="vendors-editor">
+                  <div class="label-row">
+                    <strong>Master Vendor</strong>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-add-vendor">+ Tambah Vendor</button>
+                  </div>
+                  <div id="vendors-fields"></div>
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary">Simpan Pengaturan</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Audit Trail Aktivitas</h2>
+                  <p class="muted">Riwayat perubahan jadwal, pelunasan, dan konfigurasi</p>
+                </div>
+              </div>
+              <div class="audit-list" id="audit-list"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Slide-over Detail Drawer -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="drawer hidden" id="detail-drawer" aria-label="Detail PO">
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-eyebrow" id="drawer-vendor">VENDOR</div>
+        <h2 id="drawer-po-id">PO ID</h2>
+      </div>
+      <button class="icon-btn" id="drawer-close" aria-label="Tutup">✕</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- Modal: Mark Paid -->
+  <div class="modal-backdrop hidden" id="modal-paid">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Tandai PO Lunas</h3>
+        <button class="icon-btn modal-close" data-close="modal-paid">✕</button>
+      </div>
+      <form id="form-paid" class="form-stack">
+        <input type="hidden" id="paid-po-id" />
+        <div class="modal-summary" id="paid-summary"></div>
+        <div class="form-row">
+          <label>Tanggal Pelunasan
+            <input type="date" id="paid-date" class="input" required />
+          </label>
+          <label>Metode / Bank
+            <input type="text" id="paid-method" class="input" placeholder="Mis. Transfer BCA" />
+          </label>
+        </div>
+        <label>Nomor Referensi Transfer
+          <input type="text" id="paid-ref" class="input mono" placeholder="Mis. TRF-20261207-001" />
+        </label>
+        <label>Catatan (Opsional)
+          <input type="text" id="paid-notes" class="input" placeholder="Catatan tambahan..." />
+        </label>
+        <label>Lampiran Bukti Transfer (PDF/JPG/PNG — Opsional)
+          <input type="file" id="paid-proof" class="input" accept=".pdf,.png,.jpg,.jpeg,.webp" />
+        </label>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary modal-close" data-close="modal-paid">Batal</button>
+          <button type="submit" class="btn btn-success">✓ Konfirmasi Lunas</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Manual Reschedule -->
+  <div class="modal-backdrop hidden" id="modal-reschedule">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Ubah Tanggal Pembayaran</h3>
+        <button class="icon-btn modal-close" data-close="modal-reschedule">✕</button>
+      </div>
+      <form id="form-reschedule" class="form-stack">
+        <input type="hidden" id="resched-po-id" />
+        <div class="modal-summary" id="resched-summary"></div>
+        <label>Tanggal Bayar Baru
+          <input type="date" id="resched-date" class="input" required />
+        </label>
+        <label>Alasan Penyesuaian
+          <input type="text" id="resched-reason" class="input" placeholder="Mis. Negosiasi termin dengan vendor" required />
+        </label>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary modal-close" data-close="modal-reschedule">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Jadwal Baru</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Manual PO Input -->
+  <div class="modal-backdrop hidden" id="modal-manual">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Input PO Manual</h3>
+        <button class="icon-btn modal-close" data-close="modal-manual">✕</button>
+      </div>
+      <form id="form-manual" class="form-stack">
+        <div class="form-row">
+          <label>Vendor
+            <select id="manual-vendor" class="input" required></select>
+          </label>
+          <label>Nomor PO
+            <input type="text" id="manual-po-id" class="input mono" placeholder="47/TM/XII/2026" required />
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Tanggal Pengambilan
+            <input type="date" id="manual-pickup" class="input" required />
+          </label>
+          <label>Total Nominal (Rp)
+            <input type="number" min="1" step="1" id="manual-total" class="input mono" placeholder="150000000" required />
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary modal-close" data-close="modal-manual">Batal</button>
+          <button type="submit" class="btn btn-primary">Jadwalkan PO</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

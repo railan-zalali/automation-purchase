@@ -3,14 +3,15 @@
 Aturan:
  1. tenggat = tanggal_ambil + N hari (N per vendor)
  2. Sabtu/Minggu -> digeser MAJU ke Senin berikutnya (Sabtu +2, Minggu +1). Hari libur dilewati.
- 3. Maksimal satu pembayaran per hari. Bentrok -> yang tenggat awalnya lebih belakang (lalu
-    tanggal ambil, lalu no. PO) digeser ke hari kerja berikutnya yang kosong.
+ 3. Maksimal `max_per_day` pembayaran per hari (default 1). Bentrok -> yang tenggat awalnya
+    lebih belakang (lalu tanggal ambil, lalu no. PO) digeser ke hari kerja berikutnya yang kosong.
  Hasil tidak pernah lebih awal dari tenggat asli.
 """
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
-from typing import Iterable
 
 from .models import Payment, PurchaseOrder
 from .textutil import DAY_NAMES_ID
@@ -59,14 +60,20 @@ def adjust_deadline(raw: date, holidays: frozenset[date] = frozenset()) -> tuple
 
 def schedule(orders: Iterable[PurchaseOrder], payment_days: dict[str, int],
              holidays: frozenset[date] = frozenset(),
-             occupied: Iterable[date] = (), max_per_day: int = 1) -> list[Payment]:
+             occupied: Iterable[date] | Mapping[date, int] = (),
+             max_per_day: int = 1) -> list[Payment]:
     """Jadwalkan semua PO. `occupied` = tanggal bayar yang sudah terpakai (dari ledger).
 
+    `occupied` dapat berupa Mapping[date, int] (mis. Counter dari Ledger) atau Iterable[date].
     `max_per_day` = batas pembayaran per hari (default 1). Naikkan bila satu pembayaran
     per hari membuat PO melewati termin kontraktual.
     """
     max_per_day = max(1, int(max_per_day))
-    taken: dict[date, int] = {d: 1 for d in occupied}
+    if isinstance(occupied, Mapping):
+        taken: dict[date, int] = {d: int(c) for d, c in occupied.items() if int(c) > 0}
+    else:
+        taken = dict(Counter(occupied))
+
     prepared = []
     for po in orders:
         raw = compute_raw_due(po.pickup_date, payment_days[po.vendor])
@@ -83,5 +90,5 @@ def schedule(orders: Iterable[PurchaseOrder], payment_days: dict[str, int],
             d = nd
         taken[d] = taken.get(d, 0) + 1
         out.append(Payment(po.po_id, po.vendor, po.total, po.pickup_date, raw, d, notes,
-                           po.source_file))
+                           po.source_file, warnings=list(po.warnings)))
     return out

@@ -3,8 +3,13 @@ import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
+from po_reminder.extract import find_soffice
 from po_reminder.ledger import Ledger
 from po_reminder.service import collect_files, ingest
+
+requires_soffice = pytest.mark.skipif(not find_soffice(), reason="LibreOffice (soffice) tidak terpasang")
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -54,6 +59,7 @@ def test_max_age_only_applies_to_folder_scan(tmp_path):
     assert len(collect_files([d], max_age_days=0)) == 2
 
 
+@requires_soffice
 def test_ingest_uses_config_dirs_and_ignores_pelunasan(tmp_path):
     src = tmp_path / "po"
     src.mkdir()
@@ -67,6 +73,7 @@ def test_ingest_uses_config_dirs_and_ignores_pelunasan(tmp_path):
     assert res.failed == []
 
 
+@requires_soffice
 def test_old_files_skipped_unless_include_old(tmp_path):
     src = tmp_path / "po"
     src.mkdir()

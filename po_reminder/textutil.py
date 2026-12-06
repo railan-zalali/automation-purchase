@@ -19,13 +19,14 @@ DAYS = {"senin": 0, "selasa": 1, "rabu": 2, "kamis": 3, "jumat": 4, "jum'at": 4,
         "sabtu": 5, "minggu": 6, "ahad": 6}
 DAY_NAMES_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
-_DATE_RE = re.compile(r"(\d{1,2})\s*([A-Za-z]{3,10})\.?,?\s*(\d{4})")
+_DATE_TEXT_RE = re.compile(r"(\d{1,2})\s*([A-Za-z]{3,10})\.?,?\s*(\d{4})")
+_DATE_NUM_RE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b")
 
 
 def find_dates(text: str) -> list[tuple[date, int, int]]:
-    """Semua tanggal 'D Bulan YYYY' valid dalam teks, beserta posisinya."""
-    out = []
-    for m in _DATE_RE.finditer(text):
+    """Semua tanggal 'D Bulan YYYY' atau 'DD/MM/YYYY' / 'DD-MM-YYYY' valid dalam teks, beserta posisinya."""
+    out: list[tuple[date, int, int]] = []
+    for m in _DATE_TEXT_RE.finditer(text):
         month = MONTHS.get(m.group(2).lower())
         if not month:
             continue
@@ -33,20 +34,43 @@ def find_dates(text: str) -> list[tuple[date, int, int]]:
             out.append((date(int(m.group(3)), month, int(m.group(1))), m.start(), m.end()))
         except ValueError:
             continue
+    for m in _DATE_NUM_RE.finditer(text):
+        try:
+            out.append((date(int(m.group(3)), int(m.group(2)), int(m.group(1))), m.start(), m.end()))
+        except ValueError:
+            continue
+    out.sort(key=lambda item: item[1])
     return out
 
 
 def parse_idr(raw: str) -> Decimal:
-    """'205.675.000,-' / '347,040,000 ,-' / '347040000' -> Decimal. Rupiah tanpa pecahan."""
+    """'205.675.000,-' / '347,040,000 ,-' / '1.234.567,50' / '347040000' -> Decimal."""
     s = re.sub(r"[Rr][Pp]\.?", "", raw)
     s = re.sub(r"\s*,-", "", s).strip().strip(".,")
-    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", s):        # pemisah ribuan (titik ATAU koma)
+    if not s:
+        raise ValueError(f"Format angka tidak dikenali: {raw!r}")
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+,\d{1,2}", s):   # Indonesia: 1.234.567,50
+        return Decimal(s.replace(".", "").replace(",", "."))
+    if re.fullmatch(r"\d{1,3}(,\d{3})+\.\d{1,2}", s):   # Inggris: 1,234,567.50
+        return Decimal(s.replace(",", ""))
+    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", s):         # pemisah ribuan (titik ATAU koma)
         return Decimal(re.sub(r"[.,]", "", s))
     if re.fullmatch(r"\d+", s):
         return Decimal(s)
-    if re.fullmatch(r"\d+[.,]\d{1,2}", s):              # pecahan sen
+    if re.fullmatch(r"\d+[.,]\d{1,2}", s):              # pecahan sen tanpa ribuan
         return Decimal(s.replace(",", "."))
     raise ValueError(f"Format angka tidak dikenali: {raw!r}")
+
+
+def format_idr(amount: Decimal | int | float, with_prefix: bool = True) -> str:
+    """Format nominal Rupiah gaya Indonesia: Rp 347.040.000 (atau dengan koma sen bila ada)."""
+    d = Decimal(str(amount))
+    if d == d.to_integral_value():
+        num = f"{int(d):,}".replace(",", ".")
+    else:
+        whole, frac = f"{d:,.2f}".split(".")
+        num = f"{whole.replace(',', '.')},{frac}"
+    return f"Rp {num}" if with_prefix else num
 
 
 def weekday_warning(context: str, d: date) -> str | None:

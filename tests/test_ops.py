@@ -30,11 +30,13 @@ def test_mark_paid_sets_paid_at_and_mark_unpaid_resets(tmp_path):
     assert p.status == "scheduled" and p.paid_at is None and led.sent_kinds("A") == set()
 
 
-def test_duplicate_pay_date_rejected(tmp_path):
+def test_multiple_payments_same_day_supported_in_ledger(tmp_path):
     led = Ledger(tmp_path / "l.db")
     led.save(pay("A"))
-    with pytest.raises(sqlite3.IntegrityError):
-        led.save(pay("B"))
+    led.save(pay("B"))
+    occ = led.occupied_dates()
+    assert occ[date(2026, 12, 7)] == 2
+    led.close()
 
 
 def test_reset_scheduled_keeps_paid(tmp_path):
