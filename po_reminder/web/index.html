@@ -17,7 +17,7 @@
         <div class="brand-mark">PO</div>
         <div>
           <div class="brand-title">PO Reminder</div>
-          <div class="brand-sub">Finance Workbench v2.0</div>
+          <div class="brand-sub">Finance &amp; PO Workbench v3.0</div>
         </div>
       </div>
 
@@ -25,6 +25,10 @@
         <button class="nav-item active" data-view="dashboard">
           <span class="nav-icon">◈</span>
           <span>Ringkasan</span>
+        </button>
+        <button class="nav-item" data-view="photo-po">
+          <span class="nav-icon">📷</span>
+          <span>Buat PO (Foto)</span>
         </button>
         <button class="nav-item" data-view="calendar">
           <span class="nav-icon">◫</span>
@@ -43,6 +47,10 @@
         <button class="nav-item" data-view="reports">
           <span class="nav-icon">⎙</span>
           <span>Laporan &amp; Notif</span>
+        </button>
+        <button class="nav-item" data-view="catalog">
+          <span class="nav-icon">☷</span>
+          <span>Katalog Harga</span>
         </button>
         <button class="nav-item" data-view="settings">
           <span class="nav-icon">⚙</span>
@@ -67,7 +75,8 @@
         </div>
         <div class="topbar-actions">
           <button class="btn btn-secondary" id="btn-quick-scan">⟳ Scan Inbox</button>
-          <button class="btn btn-primary" id="btn-open-manual">+ Input PO</button>
+          <button class="btn btn-secondary" id="btn-open-manual">+ Input Manual</button>
+          <button class="btn btn-primary" id="btn-goto-photo-po">📷 Buat PO (Foto)</button>
         </div>
       </header>
 
@@ -120,6 +129,200 @@
                   </tr>
                 </thead>
                 <tbody id="urgent-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 1B: PHOTO-TO-PO GENERATOR -->
+        <section class="view" id="view-photo-po">
+          <!-- Step 1: Capture / Upload Card (auto-collapses when workbench is active) -->
+          <div class="card" id="photo-capture-card">
+            <div class="card-head">
+              <div>
+                <h2>Buat Purchase Order dari Foto Catatan Direktur</h2>
+                <p class="muted">Ambil foto langsung dari kamera HP, unggah gambar, atau tekan <kbd>Ctrl+V</kbd> langsung dari WhatsApp Web</p>
+              </div>
+              <div class="photo-head-controls">
+                <select id="po-ocr-engine" class="input-select" title="Engine OCR Gratis">
+                  <option value="auto">OCR: Auto (Gratis Terbaik)</option>
+                  <option value="ocrspace_free">OCR: OCR.space Free</option>
+                  <option value="rapidocr_local">OCR: RapidOCR (100% Offline)</option>
+                  <option value="ollama_local">OCR: Ollama Lokal (Offline)</option>
+                  <option value="gemini_free">OCR: Gemini Free Tier</option>
+                </select>
+                <select id="po-vendor-hint" class="input-select" title="Hint Vendor">
+                  <option value="auto">Vendor: Deteksi Otomatis</option>
+                  <option value="meroke">Vendor: Meroke (.xlsx)</option>
+                  <option value="kertopaten">Vendor: Kertopaten (.docx)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="photo-dropzone" id="photo-dropzone">
+              <input type="file" id="photo-camera-input" accept="image/*" capture="environment" hidden />
+              <input type="file" id="photo-file-input" accept="image/*" hidden />
+              <div class="dropzone-icon">📷</div>
+              <div class="dropzone-title">Foto Catatan PO atau Tempel Gambar (Ctrl+V) di Sini</div>
+              <div class="dropzone-sub">Mendukung tulisan tangan Meroke &amp; Kertopaten &bull; Otomatis cocokkan harga &amp; jadwalkan bayar</div>
+              <div class="photo-capture-btns">
+                <button type="button" class="btn btn-primary" id="btn-photo-camera">📷 Ambil Foto (Kamera)</button>
+                <button type="button" class="btn btn-secondary" id="btn-photo-file">📁 Pilih File Foto</button>
+                <button type="button" class="btn btn-ghost" id="btn-photo-blank">✎ Form Kosong Tanpa Foto</button>
+              </div>
+            </div>
+            <div id="photo-ocr-status" class="feedback-box hidden"></div>
+          </div>
+
+          <!-- Compact Active Status Strip (shown while editing workbench) -->
+          <div class="photo-active-bar hidden" id="photo-active-bar">
+            <div class="photo-active-info" id="photo-active-info">Membaca foto...</div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-photo-rescan-top">⟳ Scan Ulang</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-photo-change-top">📁 Ganti Foto</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-photo-back-upload">✕ Tutup Editor</button>
+            </div>
+          </div>
+
+          <!-- Success Result Card -->
+          <div class="card po-success-card hidden" id="po-success-card"></div>
+
+          <!-- Split-Pane Verification Workbench -->
+          <div class="photo-workbench hidden" id="photo-workbench">
+            <!-- Left Pane: Sticky Original Photo Viewer -->
+            <div class="card photo-viewer-card">
+              <div class="viewer-head">
+                <div class="viewer-head-title">
+                  <h2>Foto Catatan Asli</h2>
+                  <p class="muted" id="photo-file-meta">Siap diperiksa</p>
+                </div>
+                <div class="zoom-toolbar">
+                  <button type="button" class="icon-btn icon-btn-sm" id="btn-img-zoom-out" title="Perkecil">−</button>
+                  <span class="mono zoom-pct" id="img-zoom-label">100%</span>
+                  <button type="button" class="icon-btn icon-btn-sm" id="btn-img-zoom-in" title="Perbesar">+</button>
+                  <button type="button" class="icon-btn icon-btn-sm" id="btn-img-rotate" title="Putar 90°">↻</button>
+                  <button type="button" class="icon-btn icon-btn-sm" id="btn-img-reset" title="Reset">↺</button>
+                </div>
+              </div>
+              <div class="photo-stage" id="photo-stage">
+                <img id="photo-preview-img" alt="Pratinjau Foto Catatan PO" class="hidden" />
+                <div id="photo-empty-hint" class="muted" style="padding:48px 16px;text-align:center;">Mode Form Tanpa Foto — Anda tetap dapat menempel (Ctrl+V) atau unggah foto kapan saja.</div>
+              </div>
+              <details class="ocr-raw-details" id="ocr-raw-details">
+                <summary>Lihat teks mentah hasil OCR</summary>
+                <pre id="ocr-raw-pre" class="review-raw" style="margin-top:8px;max-height:130px;"></pre>
+              </details>
+            </div>
+
+            <!-- Right Pane: Editable PO Form & Structured Line-Item Cards -->
+            <div class="card po-editor-card">
+              <div class="editor-head">
+                <div>
+                  <h2>Verifikasi &amp; Rincian PO</h2>
+                  <p class="muted" id="po-vendor-detect-note">Periksa kecocokan produk &amp; nominal sebelum membuat file PO</p>
+                </div>
+                <span class="chip chip-emerald" id="po-output-format-chip">Excel (.xlsx)</span>
+              </div>
+
+              <div id="po-warnings-box" class="po-warnings hidden"></div>
+
+              <div class="po-meta-grid">
+                <label class="meta-field">
+                  <span class="meta-label">Vendor</span>
+                  <select id="po-vendor" class="input">
+                    <option value="meroke">Meroke (Excel .xlsx)</option>
+                    <option value="kertopaten">Kertopaten (Word .docx)</option>
+                  </select>
+                </label>
+                <label class="meta-field">
+                  <span class="meta-label">Tanggal PO</span>
+                  <input type="date" id="po-date" class="input" required />
+                </label>
+                <label class="meta-field">
+                  <span class="meta-label">Rencana Diambil <span class="day-badge" id="po-pickup-day-label"></span></span>
+                  <input type="date" id="po-pickup-date" class="input" required />
+                </label>
+                <label class="meta-field" id="wrap-po-number">
+                  <span class="meta-label">Nomor PO</span>
+                  <input type="text" id="po-number" class="input mono" placeholder="50/TM/XII/2026" />
+                </label>
+                <label class="meta-field">
+                  <span class="meta-label">Nama Supir</span>
+                  <input type="text" id="po-driver" class="input" placeholder="Surya" />
+                </label>
+                <label class="meta-field">
+                  <span class="meta-label">No. Mobil</span>
+                  <input type="text" id="po-vehicle" class="input mono" placeholder="D-8401-ED" />
+                </label>
+                <label class="meta-field kerto-only hidden" id="wrap-po-warehouse">
+                  <span class="meta-label">Gudang Pengambilan</span>
+                  <select id="po-warehouse" class="input">
+                    <option value="CIBITUNG">Gudang CIBITUNG (Harga JKT)</option>
+                    <option value="SURABAYA">Gudang SURABAYA</option>
+                  </select>
+                </label>
+                <label class="meta-field kerto-only hidden" id="wrap-po-transport">
+                  <span class="meta-label">Angkutan</span>
+                  <input type="text" id="po-transport" class="input" value="SENDIRI" />
+                </label>
+              </div>
+
+              <div class="po-items-head">
+                <div class="po-items-title-row">
+                  <strong>Daftar Barang (<span id="po-items-count">0</span> item)</strong>
+                  <span class="conf-legend">
+                    <span><i class="conf-dot conf-high"></i> Cocok</span>
+                    <span><i class="conf-dot conf-med"></i> Cek</span>
+                    <span><i class="conf-dot conf-low"></i> Perlu Dicek</span>
+                  </span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-po-add-item">+ Tambah Baris</button>
+              </div>
+
+              <div class="po-items-list" id="po-items-list"></div>
+
+              <div class="po-summary-panel">
+                <div class="po-summary-top">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="po-update-catalog" />
+                    <span>Simpan perubahan harga satuan ke Master Katalog</span>
+                  </label>
+                  <div class="po-totals-right">
+                    <div class="po-total-weight">Total Berat: <strong class="mono" id="po-total-weight">0 Kg</strong></div>
+                    <div class="po-grand-total">GRAND TOTAL: <strong class="mono" id="po-grand-total">Rp 0</strong></div>
+                  </div>
+                </div>
+                <div class="po-schedule-preview" id="po-schedule-preview">Menghitung estimasi jadwal bayar...</div>
+                <div class="po-submit-row">
+                  <button type="button" class="btn btn-secondary" id="btn-po-reset">Batal / Reset</button>
+                  <button type="button" class="btn btn-success btn-lg" id="btn-po-generate">✓ Buat Dokumen PO &amp; Jadwalkan</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Recent Generated POs -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Riwayat PO Dibuat dari Foto</h2>
+                <p class="muted">File tersimpan otomatis di folder lokal dan terjadwal pada sistem pembayaran</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tanggal</th>
+                    <th>Vendor</th>
+                    <th>No. PO</th>
+                    <th>Nama File</th>
+                    <th class="num">Berat (Kg)</th>
+                    <th class="num">Total (Rp)</th>
+                    <th class="right">Unduh</th>
+                  </tr>
+                </thead>
+                <tbody id="po-docs-tbody"></tbody>
               </table>
             </div>
           </div>
@@ -261,6 +464,53 @@
           </div>
         </section>
 
+        <!-- VIEW 5B: PRODUCT CATALOG -->
+        <section class="view" id="view-catalog">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Master Katalog Harga &amp; Alias Produk</h2>
+                <p class="muted">Sumber pencocokan otomatis foto catatan direktur untuk Meroke &amp; Kertopaten</p>
+              </div>
+              <div class="btn-group">
+                <input type="file" id="catalog-csv-input" accept=".csv,.txt" hidden />
+                <button class="btn btn-secondary" id="btn-catalog-import">⇪ Import CSV Pricelist</button>
+                <button class="btn btn-primary" id="btn-catalog-add">+ Tambah Produk</button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div class="filter-pills" id="catalog-vendor-pills">
+                <button class="pill active" data-cvendor="all">Semua</button>
+                <button class="pill" data-cvendor="meroke">Meroke</button>
+                <button class="pill" data-cvendor="kertopaten">Kertopaten</button>
+              </div>
+              <div class="toolbar-right">
+                <span class="muted catalog-count-label" id="catalog-count-label"></span>
+                <input type="search" id="search-catalog" class="input-search catalog-search" placeholder="Cari produk atau alias (tawon, kalinitra)..." />
+              </div>
+            </div>
+
+            <div class="table-wrap catalog-table-wrap">
+              <table class="data-table catalog-table">
+                <thead>
+                  <tr>
+                    <th style="width:94px;">Vendor</th>
+                    <th>Nama Katalog &amp; Cetak PO</th>
+                    <th style="width:150px;">Kemasan</th>
+                    <th class="num" style="width:118px;">Harga/Kg</th>
+                    <th style="width:112px;">Info / Gudang</th>
+                    <th style="width:210px;">Alias Tulisan Tangan</th>
+                    <th class="right" style="width:114px;">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="catalog-tbody"></tbody>
+              </table>
+            </div>
+            <div class="catalog-pager" id="catalog-pager"></div>
+          </div>
+        </section>
+
         <!-- VIEW 6: SETTINGS & AUDIT -->
         <section class="view" id="view-settings">
           <div class="two-col">
@@ -289,6 +539,32 @@
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-add-vendor">+ Tambah Vendor</button>
                   </div>
                   <div id="vendors-fields"></div>
+                </div>
+                <div class="po-settings-box">
+                  <strong>Pengaturan Photo-to-PO &amp; OCR Gratis</strong>
+                  <div class="form-row" style="margin-top:8px;">
+                    <label>Engine OCR Gratis Default
+                      <select id="cfg-ocr-engine" class="input">
+                        <option value="auto">Auto (Terbaik yang Tersedia)</option>
+                        <option value="rapidocr_local">RapidOCR Lokal (100% Offline)</option>
+                        <option value="ollama_local">Ollama Vision Lokal (100% Offline)</option>
+                        <option value="gemini_free">Google Gemini Free Tier</option>
+                        <option value="ocrspace_free">OCR.space Free API</option>
+                      </select>
+                    </label>
+                    <label>Folder Output PO
+                      <input type="text" id="cfg-po-output-dir" class="input mono" placeholder="generated_po" />
+                    </label>
+                  </div>
+                  <div class="form-row" style="margin-top:8px;">
+                    <label>Supir Default
+                      <input type="text" id="cfg-po-driver" class="input" placeholder="Surya" />
+                    </label>
+                    <label>No. Mobil Default
+                      <input type="text" id="cfg-po-vehicle" class="input mono" placeholder="D-8401-ED" />
+                    </label>
+                  </div>
+                  <div id="ocr-engines-status" class="ocr-status-list"></div>
                 </div>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-primary">Simpan Pengaturan</button>
@@ -415,7 +691,76 @@
     </div>
   </div>
 
+  <!-- Modal: Edit / Add Catalog Product -->
+  <div class="modal-backdrop hidden" id="modal-product">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modal-product-title">Edit Produk Katalog</h3>
+        <button class="icon-btn modal-close" data-close="modal-product">✕</button>
+      </div>
+      <form id="form-product" class="form-stack">
+        <input type="hidden" id="prod-id" />
+        <div class="form-row">
+          <label>Vendor
+            <select id="prod-vendor" class="input" required>
+              <option value="meroke">Meroke</option>
+              <option value="kertopaten">Kertopaten</option>
+            </select>
+          </label>
+          <label>Mode Satuan Default
+            <select id="prod-unit-mode" class="input">
+              <option value="ton">Ton / Zak</option>
+              <option value="dus">Dus</option>
+            </select>
+          </label>
+        </div>
+        <label>Nama Katalog (Pricelist)
+          <input type="text" id="prod-catalog-name" class="input" required />
+        </label>
+        <label>Nama Cetak di Dokumen PO
+          <input type="text" id="prod-display-name" class="input" required />
+        </label>
+        <div class="form-row">
+          <label>Kemasan
+            <input type="text" id="prod-packaging" class="input" placeholder="@50 Kg/Zak atau @24x1 Kg/Dus" />
+          </label>
+          <label>Berat per Dus (Kg)
+            <input type="number" min="0" step="0.5" id="prod-kg-per-dus" class="input mono" value="0" />
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Harga per Kg (Rp)
+            <input type="number" min="1" step="1" id="prod-price" class="input mono" required />
+          </label>
+          <label>Info Stok
+            <input type="text" id="prod-stock-info" class="input" placeholder="READY JKT / KONFIRMASI / -" />
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Gudang
+            <select id="prod-warehouse" class="input">
+              <option value="ALL">Semua Gudang</option>
+              <option value="JAKARTA">JAKARTA / CIBITUNG</option>
+              <option value="SURABAYA">SURABAYA</option>
+            </select>
+          </label>
+          <label>Tanggal Harga
+            <input type="text" id="prod-price-date" class="input" placeholder="1 November 2026" />
+          </label>
+        </div>
+        <label>Alias Tulisan Tangan (pisahkan koma)
+          <input type="text" id="prod-aliases" class="input" placeholder="tawon 16, tawon biru, npk16biru" />
+        </label>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary modal-close" data-close="modal-product">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Produk</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="toast-container" id="toast-container"></div>
   <script src="/assets/app.js"></script>
+  <script src="/assets/photo_po.js"></script>
 </body>
 </html>

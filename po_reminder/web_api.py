@@ -15,10 +15,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .catalog import parse_pricelist_csv_text, seed_default_catalog
 from .cli import load_timezone
 from .extract import SUPPORTED, find_soffice
 from .ledger import Ledger
 from .models import Payment, PurchaseOrder
+from .photo_ocr import available_ocr_engines, extract_po_draft_from_photo
+from .po_generator import (
+    format_kertopaten_po_id,
+    format_meroke_po_id,
+    generate_kertopaten_docx,
+    generate_meroke_xlsx,
+    normalize_line_items,
+    resolve_output_dir,
+)
 from .reminders import (
     build_notifiers,
     format_html_message,
@@ -129,6 +139,11 @@ def dump_config_toml(cfg: dict) -> str:
         for k, v in ncfg.items():
             lines.append(f"{k} = {_toml_val(v)}")
 
+    if "po_generator" in cfg:
+        lines.extend(["", "[po_generator]"])
+        for k, v in cfg["po_generator"].items():
+            lines.append(f"{k} = {_toml_val(v)}")
+
     return "\n".join(lines) + "\n"
 
 
@@ -144,6 +159,7 @@ class AppContext:
         db_raw = self.cfg.get("db_path", "data/po_reminder.db")
         db_path = Path(db_raw) if Path(db_raw).is_absolute() else (self.root / db_raw)
         self.ledger = Ledger(db_path)
+        seed_default_catalog(self.ledger)
 
     def today(self) -> date:
         return datetime.now(self.tz).date()
@@ -359,6 +375,7 @@ def make_handler(ctx: AppContext):
                         atts = ctx.ledger.list_attachments(po_id)
                         hist = ctx.ledger.reminder_history(po_id)
                         audits = ctx.ledger.list_audit_logs(limit=25, entity_id=po_id)
+                        po_doc = ctx.ledger.get_po_document_by_po_id(po_id)
                     return self._send_json({
                         "payment": _payment_dict(p, today, len(atts)),
                         "attachments": [
@@ -370,6 +387,7 @@ def make_handler(ctx: AppContext):
                             {"id": a.id, "action": a.action, "actor": a.actor, "payload": a.payload, "created_at": a.created_at}
                             for a in audits
                         ],
+                        "po_document": po_doc,
                     })
 
                 if path.startswith("/api/attachments/"):
@@ -383,8 +401,9 @@ def make_handler(ctx: AppContext):
                     if not fp.is_relative_to(att_root) or not fp.exists():
                         return self._send_json({"error": "File lampiran tidak tersedia."}, 404)
                     ctype, _ = mimetypes.guess_type(att.file_name)
+                    inline = qs.get("inline", ["0"])[0] == "1"
                     return self._send_bytes(fp.read_bytes(), ctype or "application/octet-stream",
-                                            download_name=att.file_name)
+                                            download_name=None if inline else att.file_name)
 
                 if path == "/api/review":
                     st = qs.get("status", ["pending"])[0]
@@ -427,7 +446,69 @@ def make_handler(ctx: AppContext):
                             k: {nk: nv for nk, nv in v.items() if "password" not in nk.lower() or nk.endswith("_env")}
                             for k, v in cfg.get("notifiers", {}).items()
                         },
+                        "po_generator": cfg.get("po_generator", {}),
+                        "ocr_engines": available_ocr_engines(cfg),
                     })
+
+                if path == "/api/catalog":
+                    vendor_f = qs.get("vendor", ["all"])[0]
+                    q = qs.get("q", [""])[0]
+                    active_only = qs.get("active", ["1"])[0] != "0"
+                    with ctx.lock:
+                        prods = ctx.ledger.list_products(vendor=vendor_f, active_only=active_only, q=q)
+                    return self._send_json({"products": prods})
+
+                if path == "/api/po-photo/meta":
+                    today = ctx.today()
+                    with ctx.lock:
+                        next_seq = ctx.ledger.peek_next_sequence("kertopaten", today.year)
+                        prods = ctx.ledger.list_products(active_only=True)
+                        docs = ctx.ledger.list_po_documents(limit=15)
+                        pg = ctx.cfg.get("po_generator", {})
+                        engines = available_ocr_engines(ctx.cfg)
+                    # Default pickup date: besok atau hari kerja terdekat
+                    default_pickup = today + timedelta(days=1)
+                    hols = holidays_from(ctx.cfg)
+                    while not is_business_day(default_pickup, hols):
+                        default_pickup += timedelta(days=1)
+                    return self._send_json({
+                        "today": today.isoformat(),
+                        "default_pickup_date": default_pickup.isoformat(),
+                        "kertopaten_next_seq": next_seq,
+                        "kertopaten_suggested_po_id": format_kertopaten_po_id(next_seq, today),
+                        "meroke_suggested_po_id": format_meroke_po_id(today, ctx.ledger),
+                        "defaults": {
+                            "driver_name": pg.get("default_driver", "Surya"),
+                            "vehicle_no": pg.get("default_vehicle", "D-8401-ED"),
+                            "warehouse": pg.get("default_warehouse", "CIBITUNG"),
+                            "transport_mode": pg.get("default_transport", "SENDIRI"),
+                            "ocr_engine": pg.get("ocr_engine", "auto"),
+                            "output_dir": pg.get("output_dir", "generated_po"),
+                        },
+                        "ocr_engines": engines,
+                        "products": prods,
+                        "recent_documents": docs,
+                    })
+
+                if path == "/api/po-documents":
+                    limit = min(100, int(qs.get("limit", ["30"])[0]))
+                    with ctx.lock:
+                        docs = ctx.ledger.list_po_documents(limit=limit)
+                    return self._send_json({"documents": docs})
+
+                if path.startswith("/api/po-documents/") and path.endswith("/download"):
+                    parts = path.strip("/").split("/")
+                    doc_id = int(parts[2])
+                    with ctx.lock:
+                        doc = ctx.ledger.get_po_document(doc_id)
+                    if not doc or not doc.get("generated_file_path"):
+                        return self._send_json({"error": "Dokumen PO tidak ditemukan."}, 404)
+                    fp = Path(doc["generated_file_path"]).resolve()
+                    if not fp.exists():
+                        return self._send_json({"error": "File dokumen PO tidak ditemukan di disk."}, 404)
+                    ctype, _ = mimetypes.guess_type(fp.name)
+                    return self._send_bytes(fp.read_bytes(), ctype or "application/octet-stream",
+                                            download_name=fp.name)
 
                 if path == "/api/audit":
                     limit = min(200, int(qs.get("limit", ["80"])[0]))
@@ -610,6 +691,10 @@ def make_handler(ctx: AppContext):
                             new_cfg["reminders"] = {"lead_days": leads}
                         if "inbox" in body and isinstance(body["inbox"], dict):
                             new_cfg["inbox"] = body["inbox"]
+                        if "po_generator" in body and isinstance(body["po_generator"], dict):
+                            cur_pg = dict(new_cfg.get("po_generator", {}))
+                            cur_pg.update(body["po_generator"])
+                            new_cfg["po_generator"] = cur_pg
                         ctx.cfg_path.write_text(dump_config_toml(new_cfg), encoding="utf-8")
                         ctx.reload_config()
                         ctx.ledger.log_audit("config", "settings_updated", "web", {
@@ -617,6 +702,99 @@ def make_handler(ctx: AppContext):
                             "vendors": list(new_cfg.get("vendors", {}).keys()),
                         })
                     return self._send_json({"ok": True})
+
+                if path == "/api/catalog":
+                    with ctx.lock:
+                        saved = ctx.ledger.upsert_product(body)
+                        ctx.ledger.log_audit(f"product:{saved['id']}", "catalog_upserted", "web", {
+                            "vendor": saved["vendor"], "name": saved["po_display_name"], "price": saved["price_per_kg"],
+                        })
+                    return self._send_json({"product": saved}, 200)
+
+                if path == "/api/catalog/delete":
+                    pid = int(body.get("id", 0))
+                    with ctx.lock:
+                        ok = ctx.ledger.delete_product(pid)
+                    if not ok:
+                        return self._send_json({"error": "Produk tidak ditemukan."}, 404)
+                    return self._send_json({"ok": True})
+
+                if path == "/api/catalog/import-csv":
+                    csv_text = str(body.get("csv_text") or "")
+                    if not csv_text.strip() and body.get("content_b64"):
+                        csv_text = base64.b64decode(body["content_b64"]).decode("utf-8-sig", errors="replace")
+                    if not csv_text.strip():
+                        return self._send_json({"error": "Isi CSV pricelist kosong."}, 400)
+                    parsed = parse_pricelist_csv_text(csv_text)
+                    if not parsed:
+                        return self._send_json({"error": "Tidak ada baris produk yang valid pada CSV."}, 400)
+                    with ctx.lock:
+                        existing = {
+                            (p["vendor"], p["catalog_name"].lower(), p["packaging"].lower()): p["id"]
+                            for p in ctx.ledger.list_products(active_only=False)
+                        }
+                        for it in parsed:
+                            k = (it["vendor"], it["catalog_name"].lower(), it["packaging"].lower())
+                            if k in existing:
+                                it["id"] = existing[k]
+                            ctx.ledger.upsert_product(it)
+                        ctx.ledger.log_audit("catalog", "catalog_imported_csv", "web", {"count": len(parsed)})
+                    return self._send_json({"ok": True, "imported": len(parsed)})
+
+                if path == "/api/po-photo/parse":
+                    img_b64 = str(body.get("image_b64") or "").strip()
+                    if not img_b64:
+                        return self._send_json({"error": "Data foto (image_b64) wajib dikirim."}, 400)
+                    raw_img = base64.b64decode(img_b64)
+                    if len(raw_img) > 15 * 1024 * 1024:
+                        return self._send_json({"error": "Ukuran foto melebihi batas 15 MB."}, 400)
+                    vendor_hint = (body.get("vendor_hint") or "").strip().lower() or None
+                    if vendor_hint == "auto":
+                        vendor_hint = None
+                    engine_override = (body.get("ocr_engine") or "").strip().lower() or None
+                    warehouse_hint = str(body.get("warehouse") or ctx.cfg.get("po_generator", {}).get("default_warehouse", "CIBITUNG"))
+                    with ctx.lock:
+                        prods = ctx.ledger.list_products(active_only=True)
+                        cfg_snap = dict(ctx.cfg)
+                    # Jalankan OCR di luar lock agar tidak memblokir request UI lain
+                    draft = extract_po_draft_from_photo(
+                        raw_img, prods, cfg_snap,
+                        engine_override=engine_override,
+                        vendor_hint=vendor_hint,
+                        warehouse_hint=warehouse_hint,
+                    )
+                    today = ctx.today()
+                    with ctx.lock:
+                        next_seq = ctx.ledger.peek_next_sequence("kertopaten", today.year)
+                        meroke_id = format_meroke_po_id(today, ctx.ledger)
+                    draft["kertopaten_next_seq"] = next_seq
+                    draft["kertopaten_suggested_po_id"] = format_kertopaten_po_id(next_seq, today)
+                    draft["meroke_suggested_po_id"] = meroke_id
+                    return self._send_json(draft)
+
+                if path == "/api/po-photo/preview-schedule":
+                    vendor = str(body.get("vendor") or "").strip().lower()
+                    pickup = date.fromisoformat(str(body.get("pickup_date") or "").strip())
+                    po_id = str(body.get("po_id") or "PREVIEW-PO").strip()
+                    if vendor not in ctx.cfg["vendors"]:
+                        return self._send_json({"error": f"Vendor '{vendor}' tidak terdaftar."}, 400)
+                    days = {v: c["payment_days"] for v, c in ctx.cfg["vendors"].items()}
+                    max_per_day = int(ctx.cfg.get("schedule", {}).get("max_per_day", 1))
+                    with ctx.lock:
+                        occupied = ctx.ledger.occupied_dates(exclude_po={po_id})
+                    po_tmp = PurchaseOrder(po_id, vendor, Decimal("1"), pickup, "preview")
+                    pay = schedule([po_tmp], days, holidays_from(ctx.cfg), occupied, max_per_day=max_per_day)[0]
+                    return self._send_json({
+                        "vendor": vendor,
+                        "payment_days": days[vendor],
+                        "raw_due": pay.raw_due.isoformat(),
+                        "pay_date": pay.pay_date.isoformat(),
+                        "pay_day": DAY_NAMES_ID[pay.pay_date.weekday()],
+                        "adjustments": pay.adjustments,
+                    })
+
+                if path == "/api/po-documents/generate":
+                    return self._handle_generate_po(body)
 
                 if path == "/api/backup":
                     ts = datetime.now(ctx.tz).strftime("%Y%m%d_%H%M%S")
@@ -660,6 +838,119 @@ def make_handler(ctx: AppContext):
 
         def _handle_manual_po(self, body: dict):
             return self._send_json(self._schedule_manual_po(body), 201)
+
+        def _handle_generate_po(self, body: dict):
+            vendor = str(body.get("vendor") or "").strip().lower()
+            if vendor not in ctx.cfg["vendors"]:
+                raise ValueError(f"Vendor '{vendor}' tidak terdaftar di konfigurasi.")
+            po_date = date.fromisoformat(str(body.get("po_date") or ctx.today().isoformat()).strip())
+            pickup_date = date.fromisoformat(str(body.get("pickup_date") or "").strip())
+            pg = ctx.cfg.get("po_generator", {})
+            driver_name = str(body.get("driver_name") or pg.get("default_driver", "Surya")).strip()
+            vehicle_no = str(body.get("vehicle_no") or pg.get("default_vehicle", "D-8401-ED")).strip()
+            warehouse = str(body.get("warehouse") or pg.get("default_warehouse", "CIBITUNG")).strip()
+            transport_mode = str(body.get("transport_mode") or pg.get("default_transport", "SENDIRI")).strip()
+            raw_items = body.get("items") or []
+            items, total_kg_all, grand_total = normalize_line_items(raw_items)
+
+            days = {v: c["payment_days"] for v, c in ctx.cfg["vendors"].items()}
+            max_per_day = int(ctx.cfg.get("schedule", {}).get("max_per_day", 1))
+            out_dir = resolve_output_dir(ctx.cfg, ctx.root, vendor, po_date)
+
+            with ctx.lock:
+                seq_num: int | None = None
+                if vendor == "kertopaten":
+                    req_seq = body.get("seq_number")
+                    seq_num = int(req_seq) if req_seq else ctx.ledger.peek_next_sequence("kertopaten", po_date.year)
+                    po_id = str(body.get("po_id") or "").strip() or format_kertopaten_po_id(seq_num, po_date)
+                    # Ekstrak angka awal jika user mengedit po_id manual mis. "52/TM/XII/2026"
+                    m_seq = re.match(r"^(\d+)/", po_id)
+                    if m_seq:
+                        seq_num = int(m_seq.group(1))
+                    ex = ctx.ledger.get(po_id)
+                    if ex and ex.status == "paid":
+                        raise ValueError(f"PO {po_id} sudah berstatus LUNAS dan tidak boleh ditimpa.")
+                    gen_path = generate_kertopaten_docx(
+                        out_dir, po_id, seq_num, items, total_kg_all, grand_total,
+                        po_date, pickup_date, driver_name, vehicle_no,
+                        warehouse=warehouse, transport_mode=transport_mode, cfg=ctx.cfg,
+                    )
+                    ctx.ledger.commit_sequence("kertopaten", po_date.year, seq_num)
+                else:
+                    po_id = str(body.get("po_id") or "").strip() or format_meroke_po_id(po_date, ctx.ledger)
+                    ex = ctx.ledger.get(po_id)
+                    if ex and ex.status == "paid":
+                        raise ValueError(f"PO {po_id} sudah berstatus LUNAS dan tidak boleh ditimpa.")
+                    gen_path = generate_meroke_xlsx(
+                        out_dir, items, po_date, pickup_date, driver_name, vehicle_no, cfg=ctx.cfg,
+                    )
+
+                # Opsional: sinkronkan harga katalog bila user memilih update_catalog_prices
+                if body.get("update_catalog_prices"):
+                    for it in items:
+                        if it.get("product_id"):
+                            prod = ctx.ledger.get_product(int(it["product_id"]))
+                            if prod and prod["price_per_kg"] != it["unit_price"]:
+                                prod["price_per_kg"] = it["unit_price"]
+                                ctx.ledger.upsert_product(prod)
+
+                # Simpan lampiran foto asli & salinan dokumen PO di attachment_dir untuk Detail Drawer
+                safe_po = re.sub(r"[^\w\-]", "_", po_id)
+                ts_tag = int(datetime.now().timestamp())
+                photo_dest_str = ""
+                if body.get("source_photo_b64"):
+                    photo_name = _safe_filename(str(body.get("source_photo_name") or f"{safe_po}_photo.jpg"))
+                    photo_dest = ctx.attachment_dir() / f"{safe_po}_{ts_tag}_{photo_name}"
+                    photo_dest.write_bytes(base64.b64decode(body["source_photo_b64"]))
+                    photo_dest_str = str(photo_dest)
+                    ctx.ledger.add_attachment(po_id, "po_photo", photo_name, photo_dest_str)
+
+                doc_copy = ctx.attachment_dir() / f"{safe_po}_{ts_tag}_{gen_path.name}"
+                shutil.copy2(gen_path, doc_copy)
+                ctx.ledger.add_attachment(po_id, "po_source", gen_path.name, str(doc_copy))
+
+                # Simpan arsip po_documents + po_line_items
+                doc_id = ctx.ledger.save_po_document({
+                    "po_id": po_id,
+                    "vendor": vendor,
+                    "seq_number": seq_num,
+                    "po_date": po_date.isoformat(),
+                    "pickup_date": pickup_date.isoformat(),
+                    "driver_name": driver_name,
+                    "vehicle_no": vehicle_no,
+                    "warehouse": warehouse if vendor == "kertopaten" else "",
+                    "transport_mode": transport_mode,
+                    "total_weight_kg": str(total_kg_all),
+                    "grand_total": str(grand_total),
+                    "generated_file_name": gen_path.name,
+                    "generated_file_path": str(gen_path.resolve()),
+                    "source_photo_path": photo_dest_str,
+                    "ocr_engine": str(body.get("ocr_engine") or ""),
+                    "ocr_raw_text": str(body.get("ocr_raw_text") or ""),
+                }, items)
+
+                # Otomatis jadwalkan ke po_reminder Ledger + update laporan
+                po_obj = PurchaseOrder(po_id, vendor, grand_total, pickup_date, gen_path.name)
+                occupied = ctx.ledger.occupied_dates(exclude_po={po_id})
+                pay = schedule([po_obj], days, holidays_from(ctx.cfg), occupied, max_per_day=max_per_day)[0]
+                ctx.ledger.replace_payment_atomic(pay, actor="photo_po")
+                ctx.ledger.log_audit(po_id, "po_generated_from_photo", "web", {
+                    "doc_id": doc_id, "vendor": vendor, "file": gen_path.name,
+                    "total": str(grand_total), "pay_date": pay.pay_date.isoformat(),
+                })
+                write_reports(ctx.ledger.all(), ctx.report_dir(), ctx.today())
+
+            return self._send_json({
+                "doc_id": doc_id,
+                "po_id": po_id,
+                "file_name": gen_path.name,
+                "saved_path": str(gen_path.resolve()),
+                "download_url": f"/api/po-documents/{doc_id}/download",
+                "total_weight_kg": str(total_kg_all),
+                "grand_total": str(grand_total),
+                "grand_total_formatted": format_idr(grand_total),
+                "payment": _payment_dict(pay, ctx.today()),
+            }, 201)
 
         def _serve_static(self, rel_path: str) -> None:
             target = (WEB_DIR / rel_path).resolve()

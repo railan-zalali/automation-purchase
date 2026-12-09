@@ -80,6 +80,69 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   payload TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS products(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  vendor TEXT NOT NULL,
+  catalog_name TEXT NOT NULL,
+  po_display_name TEXT NOT NULL,
+  packaging TEXT NOT NULL DEFAULT '',
+  unit_mode TEXT NOT NULL DEFAULT 'ton',
+  kg_per_dus REAL NOT NULL DEFAULT 0,
+  price_per_kg TEXT NOT NULL,
+  warehouse TEXT NOT NULL DEFAULT 'ALL',
+  stock_info TEXT NOT NULL DEFAULT '-',
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  price_date TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS po_documents(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  po_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  seq_number INTEGER,
+  po_date TEXT NOT NULL,
+  pickup_date TEXT NOT NULL,
+  driver_name TEXT NOT NULL DEFAULT '',
+  vehicle_no TEXT NOT NULL DEFAULT '',
+  warehouse TEXT NOT NULL DEFAULT '',
+  transport_mode TEXT NOT NULL DEFAULT 'SENDIRI',
+  total_weight_kg TEXT NOT NULL DEFAULT '0',
+  grand_total TEXT NOT NULL DEFAULT '0',
+  generated_file_name TEXT NOT NULL DEFAULT '',
+  generated_file_path TEXT NOT NULL DEFAULT '',
+  source_photo_path TEXT NOT NULL DEFAULT '',
+  ocr_engine TEXT NOT NULL DEFAULT '',
+  ocr_raw_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS po_line_items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  po_doc_id INTEGER NOT NULL,
+  line_no INTEGER NOT NULL,
+  product_id INTEGER,
+  display_name TEXT NOT NULL,
+  packaging_label TEXT NOT NULL DEFAULT '',
+  qty_input TEXT NOT NULL,
+  unit_input TEXT NOT NULL,
+  kg_per_dus REAL NOT NULL DEFAULT 0,
+  total_kg TEXT NOT NULL,
+  unit_price TEXT NOT NULL,
+  subtotal TEXT NOT NULL,
+  match_confidence REAL NOT NULL DEFAULT 1.0,
+  raw_ocr_line TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS po_sequences(
+  vendor TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  last_seq INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(vendor, year)
+);
 """
 
 
@@ -161,6 +224,14 @@ class Ledger:
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_payments_pay_date_lookup ON payments(pay_date)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_logs(entity_id)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_products_vendor ON products(vendor, active)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_po_docs_po_id ON po_documents(po_id)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_po_items_doc ON po_line_items(po_doc_id)")
+            # Sinkronisasi aturan: produk Kertopaten kemasan 1 Kg default ke satuan Dus (20 Kg/dus)
+            self.db.execute(
+                "UPDATE products SET unit_mode='dus', kg_per_dus=CASE WHEN kg_per_dus<=0 THEN 20 ELSE kg_per_dus END "
+                "WHERE vendor='kertopaten' AND (packaging='@ 1 Kg' OR catalog_name LIKE '%-1')"
+            )
 
     # ------------------------------------------------------------------ payments
     def get(self, po_id: str) -> Payment | None:
@@ -421,3 +492,219 @@ class Ledger:
                        json.loads(r["payload"] or "{}"), r["created_at"])
             for r in rows
         ]
+
+    # ------------------------------------------------------------------ product catalog
+    @staticmethod
+    def _row_to_product(r) -> dict:
+        return {
+            "id": int(r["id"]),
+            "vendor": r["vendor"],
+            "catalog_name": r["catalog_name"],
+            "po_display_name": r["po_display_name"],
+            "packaging": r["packaging"] or "",
+            "unit_mode": r["unit_mode"] or "ton",
+            "kg_per_dus": float(r["kg_per_dus"] or 0),
+            "price_per_kg": str(r["price_per_kg"]),
+            "price_num": float(Decimal(str(r["price_per_kg"]))),
+            "warehouse": r["warehouse"] or "ALL",
+            "stock_info": r["stock_info"] or "-",
+            "aliases": json.loads(r["aliases_json"] or "[]"),
+            "price_date": r["price_date"] or "",
+            "active": bool(r["active"]),
+            "updated_at": r["updated_at"],
+        }
+
+    def count_products(self) -> int:
+        r = self.db.execute("SELECT COUNT(*) AS n FROM products").fetchone()
+        return int(r["n"])
+
+    def list_products(self, vendor: str | None = None, active_only: bool = True, q: str = "") -> list[dict]:
+        clauses, args = [], []
+        if vendor and vendor != "all":
+            clauses.append("vendor=?")
+            args.append(vendor.lower())
+        if active_only:
+            clauses.append("active=1")
+        sql = "SELECT * FROM products"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY vendor, id"
+        rows = [self._row_to_product(r) for r in self.db.execute(sql, args).fetchall()]
+        q = (q or "").strip().lower()
+        if q:
+            rows = [
+                p for p in rows
+                if q in p["catalog_name"].lower()
+                or q in p["po_display_name"].lower()
+                or q in p["packaging"].lower()
+                or any(q in a.lower() for a in p["aliases"])
+            ]
+        return rows
+
+    def get_product(self, product_id: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
+        return self._row_to_product(r) if r else None
+
+    def upsert_product(self, data: dict) -> dict:
+        now = _now_iso()
+        aliases = data.get("aliases") or []
+        if isinstance(aliases, str):
+            aliases = [a.strip() for a in aliases.split(",") if a.strip()]
+        aliases_json = json.dumps(aliases, ensure_ascii=False)
+        price_str = str(Decimal(str(data["price_per_kg"])))
+        vals = (
+            str(data["vendor"]).strip().lower(),
+            str(data["catalog_name"]).strip(),
+            str(data.get("po_display_name") or data["catalog_name"]).strip(),
+            str(data.get("packaging") or "").strip(),
+            str(data.get("unit_mode") or "ton").strip().lower(),
+            float(data.get("kg_per_dus") or 0),
+            price_str,
+            str(data.get("warehouse") or "ALL").strip().upper(),
+            str(data.get("stock_info") or "-").strip(),
+            aliases_json,
+            str(data.get("price_date") or "").strip(),
+            1 if data.get("active", True) else 0,
+            now,
+        )
+        pid = data.get("id")
+        with self.db:
+            if pid:
+                self.db.execute(
+                    "UPDATE products SET vendor=?, catalog_name=?, po_display_name=?, packaging=?, "
+                    "unit_mode=?, kg_per_dus=?, price_per_kg=?, warehouse=?, stock_info=?, "
+                    "aliases_json=?, price_date=?, active=?, updated_at=? WHERE id=?",
+                    vals + (int(pid),),
+                )
+                return self.get_product(int(pid))
+            c = self.db.execute(
+                "INSERT INTO products(vendor,catalog_name,po_display_name,packaging,unit_mode,"
+                "kg_per_dus,price_per_kg,warehouse,stock_info,aliases_json,price_date,active,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                vals,
+            )
+            return self.get_product(int(c.lastrowid))
+
+    def delete_product(self, product_id: int) -> bool:
+        with self.db:
+            c = self.db.execute("UPDATE products SET active=0, updated_at=? WHERE id=?", (_now_iso(), product_id))
+        return c.rowcount > 0
+
+    # ------------------------------------------------------------------ PO sequences (annual reset)
+    def peek_next_sequence(self, vendor: str, year: int) -> int:
+        """Nomor urut PO berikutnya untuk (vendor, year); otomatis reset ke 1 pada tahun baru."""
+        import re as _re
+        vendor = vendor.lower()
+        row = self.db.execute(
+            "SELECT last_seq FROM po_sequences WHERE vendor=? AND year=?", (vendor, year)
+        ).fetchone()
+        best = int(row["last_seq"]) if row else 0
+        # Sinkronisasi dengan nomor PO yang sudah ada di tabel payments pada tahun yang sama
+        for r in self.db.execute("SELECT po_id FROM payments WHERE vendor=?", (vendor,)).fetchall():
+            m = _re.match(r"^(\d+)/[^/]+/[^/]+/(\d{4})$", r["po_id"] or "")
+            if m and int(m.group(2)) == year:
+                best = max(best, int(m.group(1)))
+        for r in self.db.execute(
+            "SELECT seq_number FROM po_documents WHERE vendor=? AND substr(po_date,1,4)=? AND seq_number IS NOT NULL",
+            (vendor, str(year)),
+        ).fetchall():
+            best = max(best, int(r["seq_number"]))
+        return best + 1
+
+    def commit_sequence(self, vendor: str, year: int, seq: int) -> None:
+        vendor = vendor.lower()
+        now = _now_iso()
+        with self.db:
+            row = self.db.execute(
+                "SELECT last_seq FROM po_sequences WHERE vendor=? AND year=?", (vendor, year)
+            ).fetchone()
+            new_val = max(int(row["last_seq"]) if row else 0, int(seq))
+            self.db.execute(
+                "INSERT OR REPLACE INTO po_sequences(vendor,year,last_seq,updated_at) VALUES(?,?,?,?)",
+                (vendor, year, new_val, now),
+            )
+
+    # ------------------------------------------------------------------ generated PO documents
+    def save_po_document(self, doc: dict, items: list[dict]) -> int:
+        now = _now_iso()
+        with self.db:
+            c = self.db.execute(
+                "INSERT INTO po_documents(po_id,vendor,seq_number,po_date,pickup_date,driver_name,"
+                "vehicle_no,warehouse,transport_mode,total_weight_kg,grand_total,generated_file_name,"
+                "generated_file_path,source_photo_path,ocr_engine,ocr_raw_text,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    doc["po_id"], doc["vendor"], doc.get("seq_number"),
+                    doc["po_date"], doc["pickup_date"], doc.get("driver_name", ""),
+                    doc.get("vehicle_no", ""), doc.get("warehouse", ""),
+                    doc.get("transport_mode", "SENDIRI"),
+                    str(doc.get("total_weight_kg", "0")), str(doc.get("grand_total", "0")),
+                    doc.get("generated_file_name", ""), doc.get("generated_file_path", ""),
+                    doc.get("source_photo_path", ""), doc.get("ocr_engine", ""),
+                    doc.get("ocr_raw_text", ""), now,
+                ),
+            )
+            doc_id = int(c.lastrowid)
+            for idx, it in enumerate(items, 1):
+                self.db.execute(
+                    "INSERT INTO po_line_items(po_doc_id,line_no,product_id,display_name,"
+                    "packaging_label,qty_input,unit_input,kg_per_dus,total_kg,unit_price,"
+                    "subtotal,match_confidence,raw_ocr_line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        doc_id, idx, it.get("product_id"), it["display_name"],
+                        it.get("packaging_label", ""), str(it["qty_input"]),
+                        it["unit_input"], float(it.get("kg_per_dus") or 0),
+                        str(it["total_kg"]), str(it["unit_price"]), str(it["subtotal"]),
+                        float(it.get("match_confidence", 1.0)), it.get("raw_ocr_line", ""),
+                    ),
+                )
+        return doc_id
+
+    def _hydrate_po_doc(self, r) -> dict:
+        items = self.db.execute(
+            "SELECT * FROM po_line_items WHERE po_doc_id=? ORDER BY line_no", (r["id"],)
+        ).fetchall()
+        return {
+            "id": int(r["id"]),
+            "po_id": r["po_id"],
+            "vendor": r["vendor"],
+            "seq_number": r["seq_number"],
+            "po_date": r["po_date"],
+            "pickup_date": r["pickup_date"],
+            "driver_name": r["driver_name"],
+            "vehicle_no": r["vehicle_no"],
+            "warehouse": r["warehouse"],
+            "transport_mode": r["transport_mode"],
+            "total_weight_kg": str(r["total_weight_kg"]),
+            "grand_total": str(r["grand_total"]),
+            "generated_file_name": r["generated_file_name"],
+            "generated_file_path": r["generated_file_path"],
+            "source_photo_path": r["source_photo_path"],
+            "ocr_engine": r["ocr_engine"],
+            "ocr_raw_text": r["ocr_raw_text"],
+            "created_at": r["created_at"],
+            "items": [dict(it) for it in items],
+        }
+
+    def list_po_documents(self, limit: int = 50) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT * FROM po_documents ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [self._hydrate_po_doc(r) for r in rows]
+
+    def get_po_document(self, doc_id: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM po_documents WHERE id=?", (doc_id,)).fetchone()
+        return self._hydrate_po_doc(r) if r else None
+
+    def get_po_document_by_po_id(self, po_id: str) -> dict | None:
+        r = self.db.execute(
+            "SELECT * FROM po_documents WHERE po_id=? ORDER BY id DESC LIMIT 1", (po_id,)
+        ).fetchone()
+        return self._hydrate_po_doc(r) if r else None
+
+    def is_generated_file(self, file_name: str, resolved_path: str = "") -> bool:
+        r = self.db.execute(
+            "SELECT 1 FROM po_documents WHERE generated_file_name=? OR generated_file_path=? LIMIT 1",
+            (file_name, resolved_path),
+        ).fetchone()
+        return r is not None

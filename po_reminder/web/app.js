@@ -14,10 +14,12 @@
 
   const VIEW_TITLES = {
     dashboard: "Ringkasan Keuangan",
+    "photo-po": "Buat PO dari Foto Catatan",
     calendar: "Kalender Pembayaran",
     orders: "Daftar Purchase Order",
     inbox: "Inbox & Review Manual",
     reports: "Laporan & Notifikasi",
+    catalog: "Master Katalog Harga & Alias",
     settings: "Pengaturan & Audit Trail",
   };
 
@@ -85,11 +87,16 @@
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
     $("#page-title").textContent = VIEW_TITLES[name] || name;
     $("#sidebar").classList.remove("open");
+    if ($("#btn-goto-photo-po")) {
+      $("#btn-goto-photo-po").classList.toggle("hidden", name === "photo-po");
+    }
 
     if (name === "dashboard") loadDashboard();
+    if (name === "photo-po" && window.PhotoPO) window.PhotoPO.onOpen();
     if (name === "calendar") loadPayments().then(renderCalendar);
     if (name === "orders") loadPayments();
     if (name === "inbox") loadReviewQueue();
+    if (name === "catalog" && window.PhotoPO) window.PhotoPO.loadCatalog();
     if (name === "settings") { loadSettings(); loadAuditLogs(); }
   }
 
@@ -281,6 +288,24 @@
       $("#drawer-vendor").textContent = p.vendor.toUpperCase();
       $("#drawer-po-id").textContent = p.po_id;
 
+      const photoAtt = d.attachments.find((a) => a.kind === "po_photo");
+      const poDoc = d.po_document;
+      const poDocHtml = poDoc ? `
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>Rincian Item PO (${poDoc.items.length} baris)</strong>
+            <a class="btn btn-primary btn-sm" href="/api/po-documents/${poDoc.id}/download" target="_blank">⬇ Unduh ${esc(poDoc.generated_file_name)}</a>
+          </div>
+          <div style="margin-top:6px;font-size:12px;">
+            ${poDoc.items.map((it) => `
+              <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">
+                <span>${esc(it.display_name)} <span class="muted">(${esc(it.qty_input)} ${esc(it.unit_input)} / ${esc(it.total_kg)} kg)</span></span>
+                <span class="mono">Rp ${Number(it.subtotal).toLocaleString("id-ID")}</span>
+              </div>`).join("")}
+          </div>
+          ${photoAtt ? `<a href="/api/attachments/${photoAtt.id}?inline=1" target="_blank" title="Buka foto penuh"><img class="drawer-photo-thumb" src="/api/attachments/${photoAtt.id}?inline=1" alt="Foto Catatan PO" /></a>` : ""}
+        </div>` : "";
+
       const attHtml = d.attachments.length
         ? d.attachments.map((a) => `
             <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);">
@@ -321,6 +346,8 @@
             : `<button class="btn btn-secondary" data-unpay="${esc(p.po_id)}">Batalkan Lunas</button>`}
           <button class="btn btn-danger" data-cancel="${esc(p.po_id)}">Hapus PO</button>
         </div>
+
+        ${poDocHtml}
 
         <div>
           <strong>Riwayat Penyesuaian Tanggal</strong>
@@ -478,6 +505,21 @@
       wrap.innerHTML = "";
       for (const [k, v] of Object.entries(s.vendors || {})) {
         appendVendorRow(k, v.payment_days, (v.keywords || []).join(", "));
+      }
+
+      const pg = s.po_generator || {};
+      if ($("#cfg-ocr-engine")) {
+        $("#cfg-ocr-engine").value = pg.ocr_engine || "auto";
+        $("#cfg-po-output-dir").value = pg.output_dir || "generated_po";
+        $("#cfg-po-driver").value = pg.default_driver || "Surya";
+        $("#cfg-po-vehicle").value = pg.default_vehicle || "D-8401-ED";
+      }
+      if ($("#ocr-engines-status") && s.ocr_engines) {
+        $("#ocr-engines-status").innerHTML = Object.entries(s.ocr_engines).map(([id, info]) => `
+          <div class="ocr-status-item">
+            <div><strong>${info.ready ? "✓" : "○"} ${esc(id)}</strong> <span class="muted">(${esc(info.cost)})</span></div>
+            <div class="muted">${esc(info.note)}</div>
+          </div>`).join("");
       }
     } catch (err) {
       toast(err.message, true);
@@ -785,6 +827,12 @@
           vendors,
           schedule: { max_per_day: Number($("#cfg-max-per-day").value), holidays },
           reminders: { lead_days },
+          po_generator: $("#cfg-ocr-engine") ? {
+            ocr_engine: $("#cfg-ocr-engine").value,
+            output_dir: $("#cfg-po-output-dir").value.trim() || "generated_po",
+            default_driver: $("#cfg-po-driver").value.trim() || "Surya",
+            default_vehicle: $("#cfg-po-vehicle").value.trim() || "D-8401-ED",
+          } : undefined,
         }),
       });
       toast("Pengaturan disimpan ke config.toml!");
@@ -793,6 +841,12 @@
       loadDashboard();
     } catch (err) { toast(err.message, true); }
   };
+
+  if ($("#btn-goto-photo-po")) {
+    $("#btn-goto-photo-po").onclick = () => switchView("photo-po");
+  }
+
+  window.POApp = { api, esc, toast, switchView, loadDashboard, loadPayments, getState: () => state };
 
   // Boot
   Promise.all([loadSettings(), loadDashboard(), loadPayments()]);

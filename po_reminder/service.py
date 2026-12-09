@@ -98,6 +98,10 @@ def ingest(paths, ledger: Ledger, cfg: dict, today: date | None = None,
     max_age_days = 0 if include_old else int(inbox.get("max_age_days", 0))
 
     for f in collect_files(paths, ignore, max_age_days, today, ignore_dirs=ignore_dirs):
+        if ledger.is_generated_file(f.name, str(f.resolve())):
+            res.unchanged.append(f"{f.name} (dibuat via Photo-to-PO)")
+            res.processed_files.append(f)
+            continue
         try:
             po = extract_po(f, vendors)
         except ExtractionError as e:

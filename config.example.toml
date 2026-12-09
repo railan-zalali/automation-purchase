@@ -60,3 +60,25 @@ url_env = "PO_WEBHOOK_URL"           # mis. https://api.telegram.org/bot<TOKEN>/
 text_field = "text"
 extra = { chat_id = "ISI_CHAT_ID" }
 # headers = { Authorization = "Bearer ${PO_WEBHOOK_TOKEN}" }
+
+[po_generator]
+# Lokasi penyimpanan file PO hasil generate dari foto (otomatis dibuat subfolder Vendor/Tahun)
+output_dir = "generated_po"
+# Opsional: arahkan langsung ke folder vendor di PC, mis. "D:/PO/2026/Meroke"
+# meroke_output_dir = "D:/PO/2026/Meroke"
+# kertopaten_output_dir = "D:/PO/2026/Kertopaten"
+# Engine OCR gratis: "auto" | "rapidocr_local" | "ollama_local" | "gemini_free" | "ocrspace_free"
+ocr_engine = "auto"
+ollama_url = "http://127.0.0.1:11434"
+ollama_model = "qwen2.5vl:3b"
+gemini_model = "gemini-2.5-flash"
+gemini_key_env = "PO_GEMINI_API_KEY"
+ocrspace_key_env = "PO_OCRSPACE_API_KEY"
+company_name_meroke = "PO. TOKO TANI MAKMUR - BANDUNG"
+company_delivery_kertopaten = "Kios Tani Makmur – Jl. Kopo No. 316 Bandung"
+director_name = "Buddy Setiawan"
+director_title = "DIREKTUR"
+default_driver = "Surya"
+default_vehicle = "D-8401-ED"
+default_warehouse = "CIBITUNG"
+default_transport = "SENDIRI"
