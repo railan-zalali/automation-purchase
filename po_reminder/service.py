@@ -15,7 +15,7 @@ from .models import ExtractionError, Payment, PurchaseOrder
 from .scheduler import compute_raw_due, schedule
 
 log = logging.getLogger(__name__)
-DEFAULT_IGNORE_DIRS = ("arsip", ".git", "__pycache__", ".venv", "converted")
+DEFAULT_IGNORE_DIRS = ("arsip", ".git", "__pycache__", ".venv", "converted", "generate pelunasan")
 
 
 def load_config(path: str | Path) -> dict:

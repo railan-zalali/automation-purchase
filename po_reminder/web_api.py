@@ -38,7 +38,12 @@ from .reminders import (
 from .report import write_reports
 from .scheduler import is_business_day, schedule
 from .service import holidays_from, ingest, load_config
-from .textutil import DAY_NAMES_ID, format_idr
+from .settlement import (
+    generate_settlement_for_po,
+    kertopaten_scan_dirs,
+    run_auto_settlements,
+)
+from .textutil import DAY_NAMES_ID, format_idr, terbilang_idr
 
 log = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "web"
@@ -51,7 +56,8 @@ def _safe_filename(name: str) -> str:
     return clean or "upload.bin"
 
 
-def _payment_dict(p: Payment, today: date, attachments_count: int = 0) -> dict:
+def _payment_dict(p: Payment, today: date, attachments_count: int = 0,
+                  settlement: dict | None = None) -> dict:
     days_left = (p.pay_date - today).days
     if p.status == "paid":
         urgency = "paid"
@@ -84,6 +90,7 @@ def _payment_dict(p: Payment, today: date, attachments_count: int = 0) -> dict:
         "notes": p.notes,
         "warnings": p.warnings,
         "attachments_count": attachments_count,
+        "settlement": settlement,
     }
 
 
@@ -142,6 +149,11 @@ def dump_config_toml(cfg: dict) -> str:
     if "po_generator" in cfg:
         lines.extend(["", "[po_generator]"])
         for k, v in cfg["po_generator"].items():
+            lines.append(f"{k} = {_toml_val(v)}")
+
+    if "settlement" in cfg:
+        lines.extend(["", "[settlement]"])
+        for k, v in cfg["settlement"].items():
             lines.append(f"{k} = {_toml_val(v)}")
 
     return "\n".join(lines) + "\n"
@@ -260,6 +272,7 @@ def _build_dashboard(ctx: AppContext) -> dict:
         [p for p in pays if p.status == "scheduled"],
         key=lambda x: (x.pay_date, x.po_id),
     )[:8]
+    smap = ctx.ledger.settlement_map_by_po()
 
     notifiers_active = [n.name for n in build_notifiers(ctx.cfg)]
     return {
@@ -284,7 +297,7 @@ def _build_dashboard(ctx: AppContext) -> dict:
         },
         "cashflow_30d": cashflow_30d,
         "vendors_summary": vendors_summary,
-        "urgent": [_payment_dict(p, today) for p in urgent],
+        "urgent": [_payment_dict(p, today, settlement=smap.get(p.po_id)) for p in urgent],
         "health": {
             "libreoffice": bool(find_soffice()),
             "pdftotext": bool(shutil.which("pdftotext")),
@@ -348,9 +361,11 @@ def make_handler(ctx: AppContext):
                     today = ctx.today()
                     with ctx.lock:
                         pays = ctx.ledger.all()
+                        smap = ctx.ledger.settlement_map_by_po()
                         out = []
                         for p in pays:
-                            d = _payment_dict(p, today, len(ctx.ledger.list_attachments(p.po_id)))
+                            d = _payment_dict(p, today, len(ctx.ledger.list_attachments(p.po_id)),
+                                              settlement=smap.get(p.po_id))
                             if status_f and status_f != "all":
                                 if status_f == "overdue" and d["urgency"] != "overdue":
                                     continue
@@ -376,8 +391,9 @@ def make_handler(ctx: AppContext):
                         hist = ctx.ledger.reminder_history(po_id)
                         audits = ctx.ledger.list_audit_logs(limit=25, entity_id=po_id)
                         po_doc = ctx.ledger.get_po_document_by_po_id(po_id)
+                        settlement = ctx.ledger.get_settlement_by_po(po_id)
                     return self._send_json({
-                        "payment": _payment_dict(p, today, len(atts)),
+                        "payment": _payment_dict(p, today, len(atts), settlement=settlement),
                         "attachments": [
                             {"id": a.id, "kind": a.kind, "file_name": a.file_name, "uploaded_at": a.uploaded_at}
                             for a in atts
@@ -388,6 +404,7 @@ def make_handler(ctx: AppContext):
                             for a in audits
                         ],
                         "po_document": po_doc,
+                        "settlement": settlement,
                     })
 
                 if path.startswith("/api/attachments/"):
@@ -447,6 +464,12 @@ def make_handler(ctx: AppContext):
                             for k, v in cfg.get("notifiers", {}).items()
                         },
                         "po_generator": cfg.get("po_generator", {}),
+                        "settlement": cfg.get("settlement", {
+                            "enabled": True,
+                            "vendors": ["kertopaten"],
+                            "lead_days": 3,
+                            "output_dir": "D:/PO/{year}/Generate Pelunasan",
+                        }),
                         "ocr_engines": available_ocr_engines(cfg),
                     })
 
@@ -461,7 +484,10 @@ def make_handler(ctx: AppContext):
                 if path == "/api/po-photo/meta":
                     today = ctx.today()
                     with ctx.lock:
-                        next_seq = ctx.ledger.peek_next_sequence("kertopaten", today.year)
+                        next_seq = ctx.ledger.peek_next_sequence(
+                            "kertopaten", today.year,
+                            scan_dirs=kertopaten_scan_dirs(ctx.cfg, ctx.root, today.year),
+                        )
                         prods = ctx.ledger.list_products(active_only=True)
                         docs = ctx.ledger.list_po_documents(limit=15)
                         pg = ctx.cfg.get("po_generator", {})
@@ -510,6 +536,26 @@ def make_handler(ctx: AppContext):
                     return self._send_bytes(fp.read_bytes(), ctype or "application/octet-stream",
                                             download_name=fp.name)
 
+                if path == "/api/settlements":
+                    limit = min(100, int(qs.get("limit", ["50"])[0]))
+                    with ctx.lock:
+                        items = ctx.ledger.list_settlements(limit=limit)
+                    return self._send_json({"settlements": items})
+
+                if path.startswith("/api/settlements/") and path.endswith("/download"):
+                    parts = path.strip("/").split("/")
+                    sid = int(parts[2])
+                    with ctx.lock:
+                        st = ctx.ledger.get_settlement(sid)
+                    if not st or not st.get("file_path"):
+                        return self._send_json({"error": "Surat pelunasan tidak ditemukan."}, 404)
+                    fp = Path(st["file_path"]).resolve()
+                    if not fp.exists():
+                        return self._send_json({"error": "File surat pelunasan tidak ditemukan di disk."}, 404)
+                    ctype, _ = mimetypes.guess_type(fp.name)
+                    return self._send_bytes(fp.read_bytes(), ctype or "application/octet-stream",
+                                            download_name=fp.name)
+
                 if path == "/api/audit":
                     limit = min(200, int(qs.get("limit", ["80"])[0]))
                     with ctx.lock:
@@ -549,9 +595,24 @@ def make_handler(ctx: AppContext):
                         }, 400)
                     with ctx.lock:
                         updated = ctx.ledger.reschedule(po_id, new_dt, reason, actor="web")
+                        auto_st = None
+                        if updated and updated.vendor.lower() == "kertopaten":
+                            ex_st = ctx.ledger.get_settlement_by_po(po_id)
+                            if ex_st is not None:
+                                auto_st = generate_settlement_for_po(
+                                    po_id, ctx.ledger, ctx.cfg, ctx.root,
+                                    mode=ex_st["mode"],
+                                    fees=ex_st.get("fees") or [],
+                                    settlement_date=new_dt,
+                                    trigger_source="reschedule_sync",
+                                    actor="web",
+                                )
                     if not updated:
                         return self._send_json({"error": f"PO {po_id} tidak ditemukan."}, 404)
-                    return self._send_json({"payment": _payment_dict(updated, ctx.today())})
+                    return self._send_json({
+                        "payment": _payment_dict(updated, ctx.today(), settlement=auto_st),
+                        "settlement_updated": bool(auto_st),
+                    })
 
                 if path == "/api/payments/mark-paid":
                     po_id = str(body.get("po_id", "")).strip()
@@ -695,6 +756,26 @@ def make_handler(ctx: AppContext):
                             cur_pg = dict(new_cfg.get("po_generator", {}))
                             cur_pg.update(body["po_generator"])
                             new_cfg["po_generator"] = cur_pg
+                        if "settlement" in body and isinstance(body["settlement"], dict):
+                            cur_st = dict(new_cfg.get("settlement", {
+                                "enabled": True,
+                                "vendors": ["kertopaten"],
+                                "lead_days": 3,
+                                "output_dir": "D:/PO/{year}/Generate Pelunasan",
+                            }))
+                            st_in = body["settlement"]
+                            if "enabled" in st_in:
+                                cur_st["enabled"] = bool(st_in["enabled"])
+                            if "lead_days" in st_in:
+                                ld = int(st_in["lead_days"])
+                                if ld < 0 or ld > 60:
+                                    raise ValueError("Lead days pelunasan harus antara 0 sampai 60 hari.")
+                                cur_st["lead_days"] = ld
+                            if "output_dir" in st_in and str(st_in["output_dir"]).strip():
+                                cur_st["output_dir"] = str(st_in["output_dir"]).strip()
+                            if "vendors" in st_in and isinstance(st_in["vendors"], list):
+                                cur_st["vendors"] = [str(v).strip().lower() for v in st_in["vendors"] if str(v).strip()]
+                            new_cfg["settlement"] = cur_st
                         ctx.cfg_path.write_text(dump_config_toml(new_cfg), encoding="utf-8")
                         ctx.reload_config()
                         ctx.ledger.log_audit("config", "settings_updated", "web", {
@@ -765,7 +846,10 @@ def make_handler(ctx: AppContext):
                     )
                     today = ctx.today()
                     with ctx.lock:
-                        next_seq = ctx.ledger.peek_next_sequence("kertopaten", today.year)
+                        next_seq = ctx.ledger.peek_next_sequence(
+                            "kertopaten", today.year,
+                            scan_dirs=kertopaten_scan_dirs(ctx.cfg, ctx.root, today.year),
+                        )
                         meroke_id = format_meroke_po_id(today, ctx.ledger)
                     draft["kertopaten_next_seq"] = next_seq
                     draft["kertopaten_suggested_po_id"] = format_kertopaten_po_id(next_seq, today)
@@ -795,6 +879,49 @@ def make_handler(ctx: AppContext):
 
                 if path == "/api/po-documents/generate":
                     return self._handle_generate_po(body)
+
+                if path == "/api/settlements/generate":
+                    po_id = str(body.get("po_id") or "").strip()
+                    if not po_id:
+                        return self._send_json({"error": "Parameter po_id wajib diisi."}, 400)
+                    mode = str(body.get("mode") or "regular").strip().lower()
+                    fees = body.get("fees") or []
+                    st_date_raw = str(body.get("settlement_date") or "").strip()
+                    st_date = date.fromisoformat(st_date_raw) if st_date_raw else None
+                    seq_raw = body.get("seq_override")
+                    seq_override = int(seq_raw) if seq_raw not in (None, "", 0) else None
+                    with ctx.lock:
+                        saved = generate_settlement_for_po(
+                            po_id, ctx.ledger, ctx.cfg, ctx.root,
+                            mode=mode,
+                            fees=fees,
+                            settlement_date=st_date,
+                            seq_override=seq_override,
+                            trigger_source="manual_web",
+                            actor="web",
+                        )
+                    return self._send_json({
+                        "settlement": saved,
+                        "download_url": f"/api/settlements/{saved['id']}/download",
+                        "terbilang": terbilang_idr(Decimal(saved["net_transfer"])),
+                    }, 201)
+
+                if path == "/api/settlements/run-auto":
+                    dry_run = bool(body.get("dry_run", False))
+                    today_raw = str(body.get("today") or "").strip()
+                    today = date.fromisoformat(today_raw) if today_raw else ctx.today()
+                    with ctx.lock:
+                        created = run_auto_settlements(ctx.ledger, ctx.cfg, ctx.root, today, dry_run=dry_run)
+                    return self._send_json({
+                        "count": len(created),
+                        "dry_run": dry_run,
+                        "items": created,
+                    })
+
+                if path == "/api/settlements/preview-terbilang":
+                    amt_raw = str(body.get("amount", "0")).replace(".", "").replace(",", "").strip() or "0"
+                    amt = Decimal(amt_raw)
+                    return self._send_json({"terbilang": terbilang_idr(amt), "formatted": format_idr(amt)})
 
                 if path == "/api/backup":
                     ts = datetime.now(ctx.tz).strftime("%Y%m%d_%H%M%S")
@@ -861,7 +988,10 @@ def make_handler(ctx: AppContext):
                 seq_num: int | None = None
                 if vendor == "kertopaten":
                     req_seq = body.get("seq_number")
-                    seq_num = int(req_seq) if req_seq else ctx.ledger.peek_next_sequence("kertopaten", po_date.year)
+                    seq_num = int(req_seq) if req_seq else ctx.ledger.peek_next_sequence(
+                        "kertopaten", po_date.year,
+                        scan_dirs=kertopaten_scan_dirs(ctx.cfg, ctx.root, po_date.year),
+                    )
                     po_id = str(body.get("po_id") or "").strip() or format_kertopaten_po_id(seq_num, po_date)
                     # Ekstrak angka awal jika user mengedit po_id manual mis. "52/TM/XII/2026"
                     m_seq = re.match(r"^(\d+)/", po_id)

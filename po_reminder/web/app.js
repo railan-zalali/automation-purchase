@@ -191,7 +191,7 @@
             <td class="mono">${esc(p.po_id)}</td>
             <td class="mono">${esc(p.pay_day)}, ${esc(p.pay_date)}</td>
             <td class="num">${esc(p.total_formatted)}</td>
-            <td>${statusBadge(p)}</td>
+            <td>${statusBadge(p)}${settlementPill(p)}</td>
             <td class="right">
               <button class="btn btn-ghost btn-sm" data-detail="${esc(p.po_id)}">Detail</button>
               <button class="btn btn-success btn-sm" data-pay="${esc(p.po_id)}">Lunas</button>
@@ -231,7 +231,7 @@
         <td class="mono">${esc(p.pickup_date)}</td>
         <td class="mono"><strong>${esc(p.pay_date)}</strong> <span class="muted">(${esc(p.pay_day)})</span></td>
         <td class="num"><strong>${esc(p.total_formatted)}</strong></td>
-        <td>${statusBadge(p)}</td>
+        <td>${statusBadge(p)}${settlementPill(p)}</td>
         <td class="muted">${esc((p.adjustments || []).join("; ") || "-")}</td>
         <td class="right" style="white-space:nowrap;">
           <button class="btn btn-ghost btn-sm" data-detail="${esc(p.po_id)}">Detail</button>
@@ -348,6 +348,7 @@
         </div>
 
         ${poDocHtml}
+        ${renderSettlementDrawerCard(p, d.settlement)}
 
         <div>
           <strong>Riwayat Penyesuaian Tanggal</strong>
@@ -511,8 +512,18 @@
       if ($("#cfg-ocr-engine")) {
         $("#cfg-ocr-engine").value = pg.ocr_engine || "auto";
         $("#cfg-po-output-dir").value = pg.output_dir || "generated_po";
+        if ($("#cfg-meroke-output-dir")) $("#cfg-meroke-output-dir").value = pg.meroke_output_dir || "D:/PO/{year}/Meroke/Generate";
+        if ($("#cfg-kertopaten-output-dir")) $("#cfg-kertopaten-output-dir").value = pg.kertopaten_output_dir || "D:/PO/{year}/Generate";
         $("#cfg-po-driver").value = pg.default_driver || "Surya";
         $("#cfg-po-vehicle").value = pg.default_vehicle || "D-8401-ED";
+      }
+      const st = s.settlement || {};
+      if ($("#cfg-settlement-lead-days")) {
+        $("#cfg-settlement-enabled").checked = st.enabled !== false;
+        const ld = Number(st.lead_days ?? 3);
+        $("#cfg-settlement-lead-days").value = ld;
+        $("#cfg-settlement-output-dir").value = st.output_dir || "D:/PO/{year}/Generate Pelunasan";
+        syncSettlementPresetButtons(ld);
       }
       if ($("#ocr-engines-status") && s.ocr_engines) {
         $("#ocr-engines-status").innerHTML = Object.entries(s.ocr_engines).map(([id, info]) => `
@@ -573,6 +584,9 @@
 
     const resched = e.target.closest("[data-reschedule]");
     if (resched) return openRescheduleModal(resched.dataset.reschedule);
+
+    const openStl = e.target.closest("[data-open-settlement]");
+    if (openStl) return openSettlementModal(openStl.dataset.openSettlement);
 
     const unpay = e.target.closest("[data-unpay]");
     if (unpay) {
@@ -830,8 +844,16 @@
           po_generator: $("#cfg-ocr-engine") ? {
             ocr_engine: $("#cfg-ocr-engine").value,
             output_dir: $("#cfg-po-output-dir").value.trim() || "generated_po",
+            meroke_output_dir: $("#cfg-meroke-output-dir")?.value.trim() || "D:/PO/{year}/Meroke/Generate",
+            kertopaten_output_dir: $("#cfg-kertopaten-output-dir")?.value.trim() || "D:/PO/{year}/Generate",
             default_driver: $("#cfg-po-driver").value.trim() || "Surya",
             default_vehicle: $("#cfg-po-vehicle").value.trim() || "D-8401-ED",
+          } : undefined,
+          settlement: $("#cfg-settlement-lead-days") ? {
+            enabled: $("#cfg-settlement-enabled").checked,
+            lead_days: Math.max(0, Number($("#cfg-settlement-lead-days").value || 0)),
+            output_dir: $("#cfg-settlement-output-dir").value.trim() || "D:/PO/{year}/Generate Pelunasan",
+            vendors: ["kertopaten"],
           } : undefined,
         }),
       });
@@ -841,6 +863,202 @@
       loadDashboard();
     } catch (err) { toast(err.message, true); }
   };
+
+  // ------------------------------------------------------------------ Settlement / Pelunasan UI
+  const _TERB = ["", "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan", "sepuluh", "sebelas"];
+  function _terbilangInt(n) {
+    if (n < 0) return "minus " + _terbilangInt(-n);
+    if (n < 12) return _TERB[n];
+    if (n < 20) return `${_terbilangInt(n - 10)} belas`;
+    if (n < 100) return `${_terbilangInt(Math.floor(n / 10))} puluh${n % 10 ? " " + _terbilangInt(n % 10) : ""}`;
+    if (n < 200) return `seratus${n - 100 ? " " + _terbilangInt(n - 100) : ""}`;
+    if (n < 1000) return `${_terbilangInt(Math.floor(n / 100))} ratus${n % 100 ? " " + _terbilangInt(n % 100) : ""}`;
+    if (n < 2000) return `seribu${n - 1000 ? " " + _terbilangInt(n - 1000) : ""}`;
+    if (n < 1e6) return `${_terbilangInt(Math.floor(n / 1e3))} ribu${n % 1e3 ? " " + _terbilangInt(n % 1e3) : ""}`;
+    if (n < 1e9) return `${_terbilangInt(Math.floor(n / 1e6))} juta${n % 1e6 ? " " + _terbilangInt(n % 1e6) : ""}`;
+    if (n < 1e12) return `${_terbilangInt(Math.floor(n / 1e9))} miliar${n % 1e9 ? " " + _terbilangInt(n % 1e9) : ""}`;
+    return `${_terbilangInt(Math.floor(n / 1e12))} triliun${n % 1e12 ? " " + _terbilangInt(n % 1e12) : ""}`;
+  }
+  function terbilangIdr(n) {
+    const num = Math.max(0, Math.round(Number(n) || 0));
+    const w = num === 0 ? "nol" : _terbilangInt(num).replace(/\s+/g, " ").trim();
+    return `${w.charAt(0).toUpperCase()}${w.slice(1)} rupiah`;
+  }
+  function fmtRp(n) {
+    return "Rp " + Math.round(Number(n) || 0).toLocaleString("id-ID");
+  }
+
+  function settlementPill(p) {
+    if ((p.vendor || "").toLowerCase() !== "kertopaten") return "";
+    const st = p.settlement;
+    if (!st) return "";
+    const isFee = st.mode === "with_fee";
+    return `<div><a class="settlement-pill ${isFee ? "st-fee" : "st-ready"}" href="/api/settlements/${st.id}/download" target="_blank" title="Unduh ${esc(st.file_name)}">📄 ${isFee ? "Pelunasan + Fee" : "Pelunasan Siap"}</a></div>`;
+  }
+
+  function renderSettlementDrawerCard(p, st) {
+    if ((p.vendor || "").toLowerCase() !== "kertopaten") return "";
+    if (!st) {
+      return `
+        <div class="settlement-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <strong>Surat Pelunasan Kertopaten</strong>
+              <div class="muted" style="font-size:12px;">Belum dibuat (otomatis dibuat pada H-${esc(state.settings?.settlement?.lead_days ?? 3)} sebelum tanggal bayar)</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-open-settlement="${esc(p.po_id)}">📄 Buat Pelunasan</button>
+          </div>
+        </div>`;
+    }
+    const isFee = st.mode === "with_fee";
+    return `
+      <div class="settlement-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>Surat Pelunasan Kertopaten</strong>
+            <span class="settlement-pill ${isFee ? "st-fee" : "st-ready"}" style="margin-left:6px;">${isFee ? "Pelunasan + Fee" : "Pelunasan Biasa"}</span>
+          </div>
+          <div class="btn-group">
+            <a class="btn btn-primary btn-sm" href="/api/settlements/${st.id}/download" target="_blank">⬇ Unduh .docx</a>
+            <button type="button" class="btn btn-secondary btn-sm" data-open-settlement="${esc(p.po_id)}">✎ Atur Fee / Revisi</button>
+          </div>
+        </div>
+        <div class="kv-grid" style="margin-top:8px;">
+          <div><div class="kv-label">No. Surat</div><div class="kv-val mono">${esc(st.settlement_no)} (sm-${String(st.seq_number).padStart(2, "0")})</div></div>
+          <div><div class="kv-label">Tgl Transfer</div><div class="kv-val mono">${esc(st.settlement_date)}</div></div>
+          <div><div class="kv-label">Potongan Fee</div><div class="kv-val mono">${fmtRp(st.fee_total)}</div></div>
+          <div><div class="kv-label">Jumlah Ditransfer</div><div class="kv-val mono"><strong>${fmtRp(st.net_transfer)}</strong></div></div>
+          <div style="grid-column:1/-1;"><div class="kv-label">File</div><div class="kv-val mono" style="font-size:12px;word-break:break-all;">${esc(st.file_path)}</div></div>
+        </div>
+      </div>`;
+  }
+
+  let currentStlMode = "regular";
+  function setSettlementMode(mode) {
+    currentStlMode = mode === "with_fee" ? "with_fee" : "regular";
+    $$("#stl-mode-tabs .seg-tab").forEach((b) => b.classList.toggle("active", b.dataset.stlMode === currentStlMode));
+    $("#stl-fee-section").classList.toggle("hidden", currentStlMode !== "with_fee");
+    $("#stl-calc-fee-wrap").classList.toggle("hidden", currentStlMode !== "with_fee");
+    if (currentStlMode === "with_fee" && !$$("#stl-fee-rows .fee-row").length) {
+      appendFeeRow("", "");
+    }
+    recalcSettlementPreview();
+  }
+
+  function appendFeeRow(label = "", amount = "") {
+    const row = document.createElement("div");
+    row.className = "fee-row";
+    row.innerHTML = `
+      <input type="text" class="input stl-fee-label" placeholder="Bulan & Tahun, mis. September 2026" value="${esc(label)}" />
+      <input type="number" min="1" step="1" class="input mono stl-fee-amt" placeholder="Nominal Rp" value="${esc(amount)}" />
+      <button type="button" class="icon-btn stl-fee-del" title="Hapus baris">✕</button>
+    `;
+    row.querySelector(".stl-fee-del").onclick = () => { row.remove(); recalcSettlementPreview(); };
+    row.querySelector(".stl-fee-amt").oninput = recalcSettlementPreview;
+    $("#stl-fee-rows").appendChild(row);
+  }
+
+  function recalcSettlementPreview() {
+    const poTotal = Number($("#stl-po-total").value || 0);
+    let feeTotal = 0;
+    if (currentStlMode === "with_fee") {
+      $$("#stl-fee-rows .stl-fee-amt").forEach((inp) => { feeTotal += Math.max(0, Number(inp.value || 0)); });
+    }
+    const net = Math.max(0, poTotal - feeTotal);
+    $("#stl-calc-po").textContent = fmtRp(poTotal);
+    $("#stl-calc-fee").textContent = `- ${fmtRp(feeTotal)}`;
+    $("#stl-calc-net").textContent = fmtRp(net);
+    $("#stl-calc-terbilang").textContent = terbilangIdr(net);
+  }
+
+  async function openSettlementModal(poId) {
+    try {
+      const d = await api(`/api/payments/detail?po_id=${encodeURIComponent(poId)}`);
+      const p = d.payment;
+      const st = d.settlement;
+      $("#stl-po-id").value = p.po_id;
+      $("#stl-po-total").value = p.total;
+      $("#stl-date").value = st?.settlement_date || p.pay_date;
+      $("#stl-seq").value = st?.seq_number || "";
+      $("#stl-summary").innerHTML = `PO <strong class="mono">${esc(p.po_id)}</strong> &bull; Total <strong class="mono">${esc(p.total_formatted)}</strong>${st ? ` &bull; Nomor aktif: <span class="mono">sm-${String(st.seq_number).padStart(2, "0")}</span>` : ""}`;
+      $("#stl-fee-rows").innerHTML = "";
+      if (st?.fees?.length) {
+        st.fees.forEach((f) => appendFeeRow(f.label, f.amount));
+      }
+      setSettlementMode(st?.mode || "regular");
+      $("#modal-settlement").classList.remove("hidden");
+    } catch (err) { toast(err.message, true); }
+  }
+
+  $$("#stl-mode-tabs .seg-tab").forEach((btn) => {
+    btn.onclick = () => setSettlementMode(btn.dataset.stlMode);
+  });
+  if ($("#btn-add-fee-row")) {
+    $("#btn-add-fee-row").onclick = () => { appendFeeRow("", ""); recalcSettlementPreview(); };
+  }
+  if ($("#form-settlement")) {
+    $("#form-settlement").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const po_id = $("#stl-po-id").value;
+        const fees = [];
+        if (currentStlMode === "with_fee") {
+          $$("#stl-fee-rows .fee-row").forEach((row) => {
+            const label = row.querySelector(".stl-fee-label").value.trim();
+            const amount = row.querySelector(".stl-fee-amt").value.trim();
+            if (label || amount) fees.push({ label, amount });
+          });
+        }
+        const seqVal = $("#stl-seq").value.trim();
+        const res = await api("/api/settlements/generate", {
+          method: "POST",
+          body: JSON.stringify({
+            po_id,
+            mode: currentStlMode,
+            fees,
+            settlement_date: $("#stl-date").value,
+            seq_override: seqVal ? Number(seqVal) : null,
+          }),
+        });
+        $("#modal-settlement").classList.add("hidden");
+        toast(`Surat pelunasan dibuat: ${res.settlement.file_name}`);
+        loadDashboard();
+        loadPayments();
+        openDetail(po_id);
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+
+  function syncSettlementPresetButtons(val) {
+    $$("#settlement-lead-presets .chip-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.lead) === Number(val));
+    });
+  }
+  $$("#settlement-lead-presets .chip-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const ld = Number(btn.dataset.lead);
+      $("#cfg-settlement-lead-days").value = ld;
+      syncSettlementPresetButtons(ld);
+    };
+  });
+  if ($("#cfg-settlement-lead-days")) {
+    $("#cfg-settlement-lead-days").oninput = (e) => syncSettlementPresetButtons(e.target.value);
+  }
+  if ($("#btn-run-auto-settlements")) {
+    $("#btn-run-auto-settlements").onclick = async () => {
+      try {
+        const res = await api("/api/settlements/run-auto", { method: "POST", body: JSON.stringify({ dry_run: false }) });
+        const msg = res.count
+          ? `Berhasil membuat ${res.count} surat pelunasan baru.`
+          : "Tidak ada PO Kertopaten baru yang jatuh tempo dibuat pelunasannya hari ini.";
+        $("#settlement-auto-feedback").textContent = msg;
+        toast(msg);
+        loadDashboard();
+        loadPayments();
+        loadAuditLogs();
+      } catch (err) { toast(err.message, true); }
+    };
+  }
 
   if ($("#btn-goto-photo-po")) {
     $("#btn-goto-photo-po").onclick = () => switchView("photo-po");

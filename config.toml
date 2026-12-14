@@ -59,6 +59,8 @@ extra = { chat_id = "ISI_CHAT_ID" }
 
 [po_generator]
 output_dir = "generated_po"
+meroke_output_dir = "D:/PO/{year}/Meroke/Generate"
+kertopaten_output_dir = "D:/PO/{year}/Generate"
 ocr_engine = "auto"
 ollama_url = "http://127.0.0.1:11434"
 ollama_model = "qwen2.5vl:3b"
@@ -73,3 +75,9 @@ default_driver = "Surya"
 default_vehicle = "D-8401-ED"
 default_warehouse = "CIBITUNG"
 default_transport = "SENDIRI"
+
+[settlement]
+enabled = true
+vendors = ["kertopaten"]
+lead_days = 3
+output_dir = "D:/PO/{year}/Generate Pelunasan"

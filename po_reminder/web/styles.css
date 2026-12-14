@@ -1102,3 +1102,127 @@ kbd {
   .po-item-top { grid-template-columns: auto minmax(0, 1fr) auto; }
   .po-item-subtotal { grid-column: 1 / -1; text-align: right; }
 }
+
+/* ------------------------------------------------------------------ Settlement / Pelunasan UI */
+.settlement-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  margin-top: 4px;
+  border: 1px solid transparent;
+}
+.settlement-pill.st-ready {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+.settlement-pill.st-fee {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+.settlement-card {
+  background: #f8faf8;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.segmented-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--bg-soft, #f3f1ec);
+  padding: 4px;
+  border-radius: 10px;
+}
+.seg-tab {
+  border: 0;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted, #57605c);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.seg-tab.active {
+  background: #ffffff;
+  color: var(--ink-primary, #102a23);
+  box-shadow: 0 1px 3px rgba(16, 42, 35, 0.12);
+}
+.fee-rows-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fee-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+.stl-calc-box {
+  background: #f7f5f0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.stl-calc-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.stl-calc-net {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--ink-primary, #102a23);
+}
+.terbilang-box {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-muted, #57605c);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-top: 4px;
+}
+.preset-pills {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.chip-btn {
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--ink-primary, #102a23);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chip-btn.active, .chip-btn:hover {
+  background: #102a23;
+  color: #ffffff;
+  border-color: #102a23;
+}
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from collections import Counter
 from datetime import date, datetime
@@ -143,6 +144,26 @@ CREATE TABLE IF NOT EXISTS po_sequences(
   updated_at TEXT NOT NULL,
   PRIMARY KEY(vendor, year)
 );
+
+CREATE TABLE IF NOT EXISTS settlement_documents(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  po_id TEXT NOT NULL UNIQUE,
+  vendor TEXT NOT NULL DEFAULT 'kertopaten',
+  seq_number INTEGER NOT NULL,
+  settlement_no TEXT NOT NULL,
+  settlement_date TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'regular',
+  po_total TEXT NOT NULL,
+  fees_json TEXT NOT NULL DEFAULT '[]',
+  fee_total TEXT NOT NULL DEFAULT '0',
+  net_transfer TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  items_source TEXT NOT NULL DEFAULT '',
+  trigger_source TEXT NOT NULL DEFAULT 'auto_h3',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 """
 
 
@@ -227,6 +248,7 @@ class Ledger:
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_products_vendor ON products(vendor, active)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_po_docs_po_id ON po_documents(po_id)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_po_items_doc ON po_line_items(po_doc_id)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_settlement_po_id ON settlement_documents(po_id)")
             # Sinkronisasi aturan: produk Kertopaten kemasan 1 Kg default ke satuan Dus (20 Kg/dus)
             self.db.execute(
                 "UPDATE products SET unit_mode='dus', kg_per_dus=CASE WHEN kg_per_dus<=0 THEN 20 ELSE kg_per_dus END "
@@ -591,8 +613,11 @@ class Ledger:
         return c.rowcount > 0
 
     # ------------------------------------------------------------------ PO sequences (annual reset)
-    def peek_next_sequence(self, vendor: str, year: int) -> int:
-        """Nomor urut PO berikutnya untuk (vendor, year); otomatis reset ke 1 pada tahun baru."""
+    def peek_next_sequence(self, vendor: str, year: int, scan_dirs: list[Path] | None = None) -> int:
+        """Nomor urut surat berikutnya untuk (vendor, year); otomatis reset ke 1 pada tahun baru.
+
+        Untuk Kertopaten, surat PO dan surat Pelunasan berbagi 1 counter tahunan yang sama.
+        """
         import re as _re
         vendor = vendor.lower()
         row = self.db.execute(
@@ -609,6 +634,28 @@ class Ledger:
             (vendor, str(year)),
         ).fetchall():
             best = max(best, int(r["seq_number"]))
+        # Sinkronisasi dengan surat pelunasan (berbagi counter tahunan berdasarkan tahun settlement_date)
+        for r in self.db.execute(
+            "SELECT seq_number FROM settlement_documents WHERE vendor=? AND substr(settlement_date,1,4)=?",
+            (vendor, str(year)),
+        ).fetchall():
+            best = max(best, int(r["seq_number"]))
+        # Opsional: sinkronisasi ringan dengan file sm-XX di folder tahun tersebut agar tidak bentrok dengan file manual
+        if scan_dirs and vendor == "kertopaten":
+            sm_re = _re.compile(r"^sm-(\d+)\b", _re.I)
+            for d in scan_dirs:
+                dp = Path(d)
+                if not dp.exists() or not dp.is_dir():
+                    continue
+                try:
+                    for f in dp.iterdir():
+                        if not f.is_file() or f.suffix.lower() not in (".doc", ".docx"):
+                            continue
+                        m = sm_re.match(f.name)
+                        if m:
+                            best = max(best, int(m.group(1)))
+                except OSError:
+                    continue
         return best + 1
 
     def commit_sequence(self, vendor: str, year: int, seq: int) -> None:
@@ -704,7 +751,84 @@ class Ledger:
 
     def is_generated_file(self, file_name: str, resolved_path: str = "") -> bool:
         r = self.db.execute(
-            "SELECT 1 FROM po_documents WHERE generated_file_name=? OR generated_file_path=? LIMIT 1",
-            (file_name, resolved_path),
+            "SELECT 1 FROM po_documents WHERE lower(generated_file_name)=lower(?) LIMIT 1",
+            (file_name,),
         ).fetchone()
-        return r is not None
+        if r is not None:
+            return True
+        if resolved_path:
+            norm = os.path.normcase(resolved_path)
+            for row in self.db.execute("SELECT generated_file_path FROM po_documents WHERE generated_file_path<>''").fetchall():
+                if os.path.normcase(row["generated_file_path"]) == norm:
+                    return True
+        return False
+
+    # ------------------------------------------------------------------ settlement documents (Pelunasan)
+    @staticmethod
+    def _row_to_settlement(r) -> dict:
+        return {
+            "id": int(r["id"]),
+            "po_id": r["po_id"],
+            "vendor": r["vendor"],
+            "seq_number": int(r["seq_number"]),
+            "settlement_no": r["settlement_no"],
+            "settlement_date": r["settlement_date"],
+            "mode": r["mode"],
+            "po_total": str(r["po_total"]),
+            "fees": json.loads(r["fees_json"] or "[]"),
+            "fee_total": str(r["fee_total"]),
+            "net_transfer": str(r["net_transfer"]),
+            "file_name": r["file_name"],
+            "file_path": r["file_path"],
+            "items_source": r["items_source"] or "",
+            "trigger_source": r["trigger_source"] or "auto_h3",
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def save_settlement_document(self, data: dict) -> dict:
+        now = _now_iso()
+        fees_json = json.dumps(data.get("fees") or [], ensure_ascii=False)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO settlement_documents("
+                "po_id,vendor,seq_number,settlement_no,settlement_date,mode,po_total,"
+                "fees_json,fee_total,net_transfer,file_name,file_path,items_source,"
+                "trigger_source,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(po_id) DO UPDATE SET "
+                "vendor=excluded.vendor, seq_number=excluded.seq_number, "
+                "settlement_no=excluded.settlement_no, settlement_date=excluded.settlement_date, "
+                "mode=excluded.mode, po_total=excluded.po_total, fees_json=excluded.fees_json, "
+                "fee_total=excluded.fee_total, net_transfer=excluded.net_transfer, "
+                "file_name=excluded.file_name, file_path=excluded.file_path, "
+                "items_source=excluded.items_source, trigger_source=excluded.trigger_source, "
+                "updated_at=excluded.updated_at",
+                (
+                    data["po_id"], data.get("vendor", "kertopaten"), int(data["seq_number"]),
+                    data["settlement_no"], data["settlement_date"], data.get("mode", "regular"),
+                    str(data["po_total"]), fees_json, str(data.get("fee_total", "0")),
+                    str(data["net_transfer"]), data["file_name"], data["file_path"],
+                    data.get("items_source", ""), data.get("trigger_source", "auto_h3"),
+                    now, now,
+                ),
+            )
+        return self.get_settlement_by_po(data["po_id"])
+
+    def get_settlement_by_po(self, po_id: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM settlement_documents WHERE po_id=?", (po_id,)).fetchone()
+        return self._row_to_settlement(r) if r else None
+
+    def get_settlement(self, settlement_id: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM settlement_documents WHERE id=?", (settlement_id,)).fetchone()
+        return self._row_to_settlement(r) if r else None
+
+    def list_settlements(self, limit: int = 100) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT * FROM settlement_documents ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [self._row_to_settlement(r) for r in rows]
+
+    def settlement_map_by_po(self) -> dict[str, dict]:
+        rows = self.db.execute("SELECT * FROM settlement_documents").fetchall()
+        return {r["po_id"]: self._row_to_settlement(r) for r in rows}

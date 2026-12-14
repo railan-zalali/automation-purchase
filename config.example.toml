@@ -62,11 +62,10 @@ extra = { chat_id = "ISI_CHAT_ID" }
 # headers = { Authorization = "Bearer ${PO_WEBHOOK_TOKEN}" }
 
 [po_generator]
-# Lokasi penyimpanan file PO hasil generate dari foto (otomatis dibuat subfolder Vendor/Tahun)
+# Lokasi penyimpanan file PO hasil generate dari foto (mendukung placeholder {year} otomatis)
 output_dir = "generated_po"
-# Opsional: arahkan langsung ke folder vendor di PC, mis. "D:/PO/2026/Meroke"
-# meroke_output_dir = "D:/PO/2026/Meroke"
-# kertopaten_output_dir = "D:/PO/2026/Kertopaten"
+meroke_output_dir = "D:/PO/{year}/Meroke/Generate"
+kertopaten_output_dir = "D:/PO/{year}/Generate"
 # Engine OCR gratis: "auto" | "rapidocr_local" | "ollama_local" | "gemini_free" | "ocrspace_free"
 ocr_engine = "auto"
 ollama_url = "http://127.0.0.1:11434"
@@ -82,3 +81,10 @@ default_driver = "Surya"
 default_vehicle = "D-8401-ED"
 default_warehouse = "CIBITUNG"
 default_transport = "SENDIRI"
+
+[settlement]
+# Auto-generate surat pelunasan Kertopaten pada H-N hari sebelum tanggal bayar (bisa diatur di Web UI)
+enabled = true
+vendors = ["kertopaten"]
+lead_days = 3
+output_dir = "D:/PO/{year}/Generate Pelunasan"

@@ -80,3 +80,49 @@ def weekday_warning(context: str, d: date) -> str | None:
         return (f"Nama hari '{m.group(1)}' tidak cocok dengan {d.isoformat()} "
                 f"({DAY_NAMES_ID[d.weekday()]}); periksa tanggal pengambilan.")
     return None
+
+
+_TERBILANG_SATUAN = [
+    "", "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan",
+    "sepuluh", "sebelas",
+]
+
+
+def _terbilang_int(n: int) -> str:
+    if n < 0:
+        return "minus " + _terbilang_int(-n)
+    if n < 12:
+        return _TERBILANG_SATUAN[n]
+    if n < 20:
+        return f"{_terbilang_int(n - 10)} belas"
+    if n < 100:
+        q, r = divmod(n, 10)
+        return f"{_terbilang_int(q)} puluh" + (f" {_terbilang_int(r)}" if r else "")
+    if n < 200:
+        r = n - 100
+        return "seratus" + (f" {_terbilang_int(r)}" if r else "")
+    if n < 1000:
+        q, r = divmod(n, 100)
+        return f"{_terbilang_int(q)} ratus" + (f" {_terbilang_int(r)}" if r else "")
+    if n < 2000:
+        r = n - 1000
+        return "seribu" + (f" {_terbilang_int(r)}" if r else "")
+    if n < 1_000_000:
+        q, r = divmod(n, 1000)
+        return f"{_terbilang_int(q)} ribu" + (f" {_terbilang_int(r)}" if r else "")
+    if n < 1_000_000_000:
+        q, r = divmod(n, 1_000_000)
+        return f"{_terbilang_int(q)} juta" + (f" {_terbilang_int(r)}" if r else "")
+    if n < 1_000_000_000_000:
+        q, r = divmod(n, 1_000_000_000)
+        return f"{_terbilang_int(q)} miliar" + (f" {_terbilang_int(r)}" if r else "")
+    q, r = divmod(n, 1_000_000_000_000)
+    return f"{_terbilang_int(q)} triliun" + (f" {_terbilang_int(r)}" if r else "")
+
+
+def terbilang_idr(amount: Decimal | int | float) -> str:
+    """Konversi nominal Rupiah ke teks terbilang Bahasa Indonesia (huruf awal kapital + 'rupiah')."""
+    n = int(Decimal(str(amount)).quantize(Decimal("1")))
+    words = "nol" if n == 0 else _terbilang_int(n)
+    words = re.sub(r"\s+", " ", words).strip()
+    return f"{words[0].upper()}{words[1:]} rupiah"

@@ -30,6 +30,7 @@ from .models import ExtractionError
 from .reminders import build_notifiers, run_reminders
 from .report import console_table, write_reports
 from .service import archive_files, collect_files, holidays_from, ingest, load_config
+from .settlement import generate_settlement_for_po, run_auto_settlements
 
 
 def load_dotenv(path: str | Path = ".env") -> None:
@@ -91,6 +92,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("remind")
     s.add_argument("--today", help="YYYY-MM-DD (untuk simulasi)")
     s.add_argument("--send", action="store_true", help="kirim sungguhan (tanpa ini = dry-run)")
+    s = sub.add_parser("generate-settlements", help="buat otomatis surat pelunasan Kertopaten (H-N)")
+    s.add_argument("--today", help="YYYY-MM-DD (untuk simulasi)")
+    s.add_argument("--po", default=None, help="buat untuk 1 nomor PO tertentu")
+    s.add_argument("--dry-run", action="store_true", help="simulasi tanpa menulis file")
     s = sub.add_parser("list")
     s.add_argument("--status", choices=["all", "scheduled", "paid"], default="all")
     sub.add_parser("report")
@@ -154,6 +159,23 @@ def main(argv=None) -> int:
                 return 1
             if not run:
                 print("Tidak ada pengingat yang jatuh tempo.")
+            return 0
+        if a.cmd == "generate-settlements":
+            root = cfg_path.parent
+            if a.po:
+                saved = generate_settlement_for_po(
+                    a.po, ledger, cfg, root, mode="regular", trigger_source="cli", actor="cli"
+                )
+                print(f"OK  {saved['po_id']} -> {saved['file_path']}")
+                return 0
+            items = run_auto_settlements(ledger, cfg, root, today, dry_run=a.dry_run)
+            if not items:
+                print("Tidak ada surat pelunasan baru yang jatuh tempo dibuat hari ini.")
+            for it in items:
+                if a.dry_run:
+                    print(f"[DRY-RUN] {it['po_id']} | bayar {it['pay_date']} | trigger {it['trigger_date']}")
+                else:
+                    print(f"OK  {it['po_id']} -> {it['file_path']}")
             return 0
         if a.cmd == "list":
             status = None if a.status == "all" else a.status

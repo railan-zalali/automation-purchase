@@ -119,9 +119,10 @@ def resolve_output_dir(cfg: dict, root: Path, vendor: str, po_date: date) -> Pat
     pg = cfg.get("po_generator", {})
     override = pg.get(f"{vendor.lower()}_output_dir")
     if override:
-        p = Path(override)
+        raw = str(override).replace("{year}", str(po_date.year))
+        p = Path(raw)
         return p if p.is_absolute() else (root / p)
-    base_raw = pg.get("output_dir", "generated_po")
+    base_raw = str(pg.get("output_dir", "generated_po")).replace("{year}", str(po_date.year))
     base = Path(base_raw) if Path(base_raw).is_absolute() else (root / base_raw)
     return base / vendor.title() / str(po_date.year)
 
@@ -153,9 +154,9 @@ def generate_meroke_xlsx(
     ws.page_setup.fitToHeight = 0
 
     col_widths = {
-        "A": 7.5, "B": 7.5, "C": 7.0, "D": 1.8, "E": 10.0, "F": 7.5, "G": 2.5,
-        "H": 12.0, "I": 12.0, "J": 12.0, "K": 7.5, "L": 13.0, "M": 5.0,
-        "N": 3.5, "O": 2.0, "P": 8.5, "Q": 17.5, "R": 4.0,
+        "A": 7.33, "B": 7.11, "C": 6.55, "D": 1.44, "E": 9.33, "F": 7.33, "G": 2.44,
+        "H": 10.55, "I": 8.43, "J": 12.66, "K": 7.11, "L": 12.66, "M": 7.89,
+        "N": 3.89, "O": 8.43, "P": 12.66, "Q": 16.11, "R": 3.55,
     }
     for col, w in col_widths.items():
         ws.column_dimensions[col].width = w
@@ -168,11 +169,14 @@ def generate_meroke_xlsx(
     al_left = Alignment(horizontal="left", vertical="center")
     thin_bottom = Border(bottom=Side(style="thin", color="000000"))
 
+    ws.merge_cells("A1:A2")
     ws.merge_cells("B1:Q1")
+    ws.merge_cells("B2:Q2")
     ws["B1"] = company_header
     ws["B1"].font = f_title
     ws["B1"].alignment = al_center
-    ws.row_dimensions[1].height = 24
+    ws.row_dimensions[1].height = 21.0
+    ws.row_dimensions[2].height = 23.4
 
     # Urutkan: Ton/Kg di atas, Dus di bawah (sama dengan contoh PO Meroke resmi)
     ordered = [i for i in items if i["unit_input"] != "dus"] + [i for i in items if i["unit_input"] == "dus"]
@@ -183,7 +187,7 @@ def generate_meroke_xlsx(
 
     for idx, it in enumerate(ordered):
         r = start_row + idx
-        ws.row_dimensions[r].height = 22
+        ws.row_dimensions[r].height = 18.0
         price_val = int(it["unit_price_dec"]) if it["unit_price_dec"] == int(it["unit_price_dec"]) else float(it["unit_price_dec"])
 
         if it["unit_input"] == "dus":
@@ -195,7 +199,7 @@ def generate_meroke_xlsx(
             ws[f"B{r}"] = "Dus"
             ws[f"B{r}"].alignment = al_left
             ws[f"C{r}"] = " /"
-            ws[f"C{r}"].alignment = al_center
+            ws[f"C{r}"].alignment = al_left
             ws[f"E{r}"] = f"=A{r}*{kpd}"
             ws[f"E{r}"].number_format = "#,##0"
             ws[f"E{r}"].alignment = al_right
@@ -226,10 +230,12 @@ def generate_meroke_xlsx(
         ws[f"L{r}"].number_format = "#,##0"
         ws[f"L{r}"].alignment = al_right
         ws[f"M{r}"] = ",-"
+        ws[f"M{r}"].alignment = al_left
         ws[f"P{r}"] = "= Rp"
         ws[f"Q{r}"].number_format = "#,##0"
         ws[f"Q{r}"].alignment = al_right
         ws[f"R{r}"] = ",-"
+        ws[f"R{r}"].alignment = al_left
 
         for col_idx in range(1, 19):
             ws.cell(r, col_idx).font = f_body

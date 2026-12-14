@@ -93,11 +93,12 @@ def collect_due(ledger: Ledger, today: date, lead_days: list[int], holidays=froz
     return sorted(out, key=lambda r: (r.pay_date, r.po_id))
 
 
-def format_message(rems: list[Reminder], today: date) -> tuple[str, str]:
+def format_message(rems: list[Reminder], today: date, settlement_map: dict[str, dict] | None = None) -> tuple[str, str]:
     overdue = sum(r.days_left < 0 for r in rems)
     subject = f"[PO] {len(rems)} pengingat pembayaran" + (f" ({overdue} TERLAMBAT)" if overdue else "")
     lines = [f"Pengingat pembayaran PO - {DAY_NAMES_ID[today.weekday()]}, {today.isoformat()}", ""]
     grand_total = Decimal(0)
+    smap = settlement_map or {}
     for r in rems:
         grand_total += Decimal(str(r.total))
         if r.days_left < 0:
@@ -106,17 +107,21 @@ def format_message(rems: list[Reminder], today: date) -> tuple[str, str]:
             when = "HARI INI"
         else:
             when = f"{r.days_left} hari lagi"
+        st = smap.get(r.po_id)
+        st_note = f" | Surat Pelunasan: {st['file_name']}" if st else ""
         lines.append(f"- {r.vendor.upper()} | PO {r.po_id} | Rp {r.total:,.0f} | bayar "
-                     f"{DAY_NAMES_ID[r.pay_date.weekday()]} {r.pay_date.isoformat()} ({when})")
+                     f"{DAY_NAMES_ID[r.pay_date.weekday()]} {r.pay_date.isoformat()} ({when}){st_note}")
     if rems:
         lines.extend(["", f"Total kewajiban dalam pengingat ini: {format_idr(grand_total)}"])
     return subject, "\n".join(lines)
 
 
-def format_html_message(rems: list[Reminder], today: date, dashboard_url: str = "") -> str:
+def format_html_message(rems: list[Reminder], today: date, dashboard_url: str = "",
+                        settlement_map: dict[str, dict] | None = None) -> str:
     """Render HTML email responsif dengan tabel rapi, badge urgensi, dan ringkasan total."""
     grand_total = sum((Decimal(str(r.total)) for r in rems), Decimal(0))
     overdue_count = sum(r.days_left < 0 for r in rems)
+    smap = settlement_map or {}
     rows_html = []
     for r in rems:
         if r.days_left < 0:
@@ -125,10 +130,16 @@ def format_html_message(rems: list[Reminder], today: date, dashboard_url: str = 
             badge_bg, badge_fg, label = "#FFFBEB", "#D97706", "JATUH TEMPO HARI INI"
         else:
             badge_bg, badge_fg, label = "#EFF6FF", "#2563EB", f"{r.days_left} HARI LAGI"
+        st = smap.get(r.po_id)
+        st_html = (
+            f"<div style='margin-top:4px;font-size:11px;color:#047857;'>"
+            f"Pelunasan siap: {html.escape(st['file_name'])}</div>"
+            if st else ""
+        )
         rows_html.append(
             f"<tr>"
             f"<td style='padding:12px 14px;border-bottom:1px solid #E5E7EB;font-weight:600;color:#111827;'>{html.escape(r.vendor.title())}</td>"
-            f"<td style='padding:12px 14px;border-bottom:1px solid #E5E7EB;font-family:Consolas,monospace;color:#374151;'>{html.escape(r.po_id)}</td>"
+            f"<td style='padding:12px 14px;border-bottom:1px solid #E5E7EB;font-family:Consolas,monospace;color:#374151;'>{html.escape(r.po_id)}{st_html}</td>"
             f"<td style='padding:12px 14px;border-bottom:1px solid #E5E7EB;color:#374151;'>{DAY_NAMES_ID[r.pay_date.weekday()]}, {r.pay_date.isoformat()}</td>"
             f"<td style='padding:12px 14px;border-bottom:1px solid #E5E7EB;text-align:right;font-family:Consolas,monospace;font-weight:600;color:#111827;'>{html.escape(format_idr(r.total))}</td>"
             f"<td style='padding:12px 14px;border-bottom:1px solid #E5E7EB;text-align:center;'>"
@@ -282,8 +293,9 @@ def run_reminders(ledger: Ledger, notifiers: list[Notifier], today: date, lead_d
     if not rems:
         log.info("Tidak ada pengingat yang jatuh tempo pada %s", today)
         return ReminderRun()
-    subject, body = format_message(rems, today)
-    html_body = format_html_message(rems, today, dashboard_url=dashboard_url)
+    smap = ledger.settlement_map_by_po()
+    subject, body = format_message(rems, today, settlement_map=smap)
+    html_body = format_html_message(rems, today, dashboard_url=dashboard_url, settlement_map=smap)
     if not send:
         log.info("DRY-RUN: %d pengingat tidak dikirim", len(rems))
         ConsoleNotifier().send(subject + " [DRY-RUN]", body)

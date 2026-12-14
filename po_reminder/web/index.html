@@ -552,11 +552,17 @@
                         <option value="ocrspace_free">OCR.space Free API</option>
                       </select>
                     </label>
-                    <label>Folder Output PO
-                      <input type="text" id="cfg-po-output-dir" class="input mono" placeholder="generated_po" />
+                    <label>Folder Output PO Meroke (<code>{year}</code> otomatis)
+                      <input type="text" id="cfg-meroke-output-dir" class="input mono" placeholder="D:/PO/{year}/Meroke/Generate" />
+                    </label>
+                    <label>Folder Output PO Kertopaten (<code>{year}</code> otomatis)
+                      <input type="text" id="cfg-kertopaten-output-dir" class="input mono" placeholder="D:/PO/{year}/Generate" />
                     </label>
                   </div>
                   <div class="form-row" style="margin-top:8px;">
+                    <label>Folder Fallback Default
+                      <input type="text" id="cfg-po-output-dir" class="input mono" placeholder="generated_po" />
+                    </label>
                     <label>Supir Default
                       <input type="text" id="cfg-po-driver" class="input" placeholder="Surya" />
                     </label>
@@ -565,6 +571,36 @@
                     </label>
                   </div>
                   <div id="ocr-engines-status" class="ocr-status-list"></div>
+                </div>
+                <div class="po-settings-box" style="margin-top:12px;">
+                  <div class="label-row">
+                    <strong>Otomasi Surat Pelunasan Kertopaten (Custom H-N)</strong>
+                    <label class="inline-check">
+                      <input type="checkbox" id="cfg-settlement-enabled" checked />
+                      <span>Aktifkan Auto-Generate</span>
+                    </label>
+                  </div>
+                  <div class="form-row" style="margin-top:8px;">
+                    <label>Dibuat Otomatis H-N Hari Sebelum Tgl Bayar
+                      <div style="display:flex;gap:8px;align-items:center;">
+                        <input type="number" min="0" max="60" id="cfg-settlement-lead-days" class="input mono" style="max-width:96px;" value="3" />
+                        <div class="preset-pills" id="settlement-lead-presets">
+                          <button type="button" class="chip-btn" data-lead="1">H-1</button>
+                          <button type="button" class="chip-btn" data-lead="2">H-2</button>
+                          <button type="button" class="chip-btn" data-lead="3">H-3</button>
+                          <button type="button" class="chip-btn" data-lead="5">H-5</button>
+                          <button type="button" class="chip-btn" data-lead="7">H-7</button>
+                        </div>
+                      </div>
+                    </label>
+                    <label>Folder Output Pelunasan (<code>{year}</code> otomatis)
+                      <input type="text" id="cfg-settlement-output-dir" class="input mono" placeholder="D:/PO/{year}/Generate Pelunasan" />
+                    </label>
+                  </div>
+                  <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-run-auto-settlements">⚡ Cek &amp; Buat Pelunasan Jatuh Tempo Sekarang</button>
+                    <span class="muted" id="settlement-auto-feedback" style="font-size:12px;"></span>
+                  </div>
                 </div>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-primary">Simpan Pengaturan</button>
@@ -754,6 +790,55 @@
         <div class="form-actions">
           <button type="button" class="btn btn-secondary modal-close" data-close="modal-product">Batal</button>
           <button type="submit" class="btn btn-primary">Simpan Produk</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Editor Surat Pelunasan Kertopaten -->
+  <div class="modal-backdrop hidden" id="modal-settlement">
+    <div class="modal" style="max-width:600px;">
+      <div class="modal-head">
+        <h3>Surat Pelunasan Kertopaten</h3>
+        <button class="icon-btn modal-close" data-close="modal-settlement">✕</button>
+      </div>
+      <form id="form-settlement" class="form-stack">
+        <input type="hidden" id="stl-po-id" />
+        <input type="hidden" id="stl-po-total" />
+        <div class="modal-summary" id="stl-summary"></div>
+
+        <div class="segmented-tabs" id="stl-mode-tabs">
+          <button type="button" class="seg-tab active" data-stl-mode="regular">Pelunasan Biasa (Rincian Item)</button>
+          <button type="button" class="seg-tab" data-stl-mode="with_fee">Pelunasan + Fee (Potongan)</button>
+        </div>
+
+        <div class="form-row">
+          <label>Tanggal Surat &amp; Transfer
+            <input type="date" id="stl-date" class="input mono" required />
+          </label>
+          <label>Nomor Urut Surat <code>sm-XX</code> (Opsional)
+            <input type="number" min="1" id="stl-seq" class="input mono" placeholder="Otomatis / pertahankan lama" />
+          </label>
+        </div>
+
+        <div id="stl-fee-section" class="hidden">
+          <div class="label-row" style="margin-bottom:6px;">
+            <strong>Rincian Potongan Fee (Tani Makmur)</strong>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-add-fee-row">+ Tambah Bulan Fee</button>
+          </div>
+          <div id="stl-fee-rows" class="fee-rows-list"></div>
+        </div>
+
+        <div class="stl-calc-box">
+          <div class="stl-calc-row"><span>Total PO</span><strong class="mono" id="stl-calc-po">Rp 0</strong></div>
+          <div class="stl-calc-row" id="stl-calc-fee-wrap"><span>Potongan Fee</span><strong class="mono" style="color:var(--danger,#b91c1c);" id="stl-calc-fee">- Rp 0</strong></div>
+          <div class="stl-calc-row stl-calc-net"><span>JUMLAH YG DITRANSFER</span><strong class="mono" id="stl-calc-net">Rp 0</strong></div>
+          <div class="terbilang-box" id="stl-calc-terbilang">Nol rupiah</div>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn btn-ghost modal-close" data-close="modal-settlement">Batal</button>
+          <button type="submit" class="btn btn-primary" id="btn-stl-submit">Buat / Simpan Surat Pelunasan (.docx)</button>
         </div>
       </form>
     </div>
