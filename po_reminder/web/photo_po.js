@@ -355,8 +355,13 @@
         }).join("");
 
       return `
-        <div class="po-item-card ${confCls}" data-idx="${idx}">
+        <div class="po-item-card ${confCls}" data-idx="${idx}" draggable="true">
           <div class="po-item-top">
+            <span class="item-drag-handle" title="Seret untuk geser urutan produk" aria-label="Geser urutan">⠿</span>
+            <div class="item-order-btns">
+              <button type="button" class="icon-btn icon-btn-xs item-move-up" title="Geser ke atas" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="icon-btn icon-btn-xs item-move-down" title="Geser ke bawah" ${idx === pState.items.length - 1 ? "disabled" : ""}>↓</button>
+            </div>
             <span class="po-item-num" title="Kecocokan ${Math.round(conf * 100)}%">
               <i class="conf-dot ${dotCls}"></i>#${idx + 1}
             </span>
@@ -800,10 +805,26 @@
       }
     });
 
+    function moveItem(fromIdx, toIdx) {
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= pState.items.length || toIdx >= pState.items.length) return;
+      const [moved] = pState.items.splice(fromIdx, 1);
+      pState.items.splice(toIdx, 0, moved);
+      renderItemsList();
+      recalcTotals();
+    }
+
     $("#po-items-list").addEventListener("click", (e) => {
       const card = e.target.closest(".po-item-card");
       if (!card) return;
       const idx = Number(card.dataset.idx);
+      if (e.target.closest(".item-move-up")) {
+        moveItem(idx, idx - 1);
+        return;
+      }
+      if (e.target.closest(".item-move-down")) {
+        moveItem(idx, idx + 1);
+        return;
+      }
       if (e.target.closest(".item-del")) {
         pState.items.splice(idx, 1);
         renderItemsList();
@@ -815,6 +836,59 @@
         pState.items[idx]._editName = !pState.items[idx]._editName;
         renderItemsList();
       }
+    });
+
+    // Drag-and-drop reorder untuk daftar barang hasil scan
+    let dragFromIdx = null;
+    const clearDragMarkers = () => {
+      $$("#po-items-list .po-item-card").forEach((el) => {
+        el.classList.remove("is-dragging", "drag-over-top", "drag-over-bottom");
+      });
+    };
+    $("#po-items-list").addEventListener("dragstart", (e) => {
+      if (e.target.closest("input, select, textarea, button")) {
+        e.preventDefault();
+        return;
+      }
+      const card = e.target.closest(".po-item-card");
+      if (!card) return;
+      dragFromIdx = Number(card.dataset.idx);
+      card.classList.add("is-dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(dragFromIdx));
+    });
+    $("#po-items-list").addEventListener("dragover", (e) => {
+      if (dragFromIdx === null) return;
+      const card = e.target.closest(".po-item-card");
+      if (!card) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const rect = card.getBoundingClientRect();
+      const isTop = e.clientY < rect.top + rect.height / 2;
+      $$("#po-items-list .po-item-card").forEach((el) => el.classList.remove("drag-over-top", "drag-over-bottom"));
+      if (Number(card.dataset.idx) !== dragFromIdx) {
+        card.classList.add(isTop ? "drag-over-top" : "drag-over-bottom");
+      }
+    });
+    $("#po-items-list").addEventListener("drop", (e) => {
+      if (dragFromIdx === null) return;
+      const card = e.target.closest(".po-item-card");
+      e.preventDefault();
+      if (card) {
+        const rect = card.getBoundingClientRect();
+        const isTop = e.clientY < rect.top + rect.height / 2;
+        let targetIdx = Number(card.dataset.idx);
+        if (!isTop) targetIdx += 1;
+        if (dragFromIdx < targetIdx) targetIdx -= 1;
+        targetIdx = Math.max(0, Math.min(pState.items.length - 1, targetIdx));
+        moveItem(dragFromIdx, targetIdx);
+      }
+      dragFromIdx = null;
+      clearDragMarkers();
+    });
+    $("#po-items-list").addEventListener("dragend", () => {
+      dragFromIdx = null;
+      clearDragMarkers();
     });
 
     // Catalog filters & CRUD
